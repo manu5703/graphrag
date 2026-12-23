@@ -1,0 +1,15 @@
+.env
+.venv/
+__pycache__/
+.pytest_cache/
+.DS_Store
+logs/
+results/
+data/bm25.pkl
+data/parsed/
+data/registry.json
+data/chunks.jsonl
+data/embeddings.jsonl
+data/index_state.json
+data/vector_store.json
+data/graph_export.json

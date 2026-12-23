@@ -1,0 +1,105 @@
+{
+  "version": "1",
+  "note": "Curated source of truth. Fictional sites, products and equipment. Do not edit without review.",
+  "process_tree": [
+    {
+      "id": "tablet",
+      "name": "Tablet",
+      "level": "area",
+      "children": [
+        {
+          "id": "tablet.dispensing",
+          "name": "Dispensing",
+          "level": "process",
+          "children": [
+            {"id": "tablet.dispensing.weighing", "name": "Weighing", "level": "step"}
+          ]
+        },
+        {
+          "id": "tablet.granulation",
+          "name": "Granulation",
+          "level": "process",
+          "children": [
+            {"id": "tablet.granulation.wet_granulation", "name": "Wet granulation", "level": "step"},
+            {"id": "tablet.granulation.fluid_bed_drying", "name": "Fluid bed drying", "level": "step"},
+            {"id": "tablet.granulation.milling", "name": "Milling", "level": "step"}
+          ]
+        },
+        {
+          "id": "tablet.compression",
+          "name": "Compression",
+          "level": "process",
+          "children": [
+            {"id": "tablet.compression.tablet_compression", "name": "Tablet compression", "level": "step"}
+          ]
+        },
+        {
+          "id": "tablet.coating",
+          "name": "Coating",
+          "level": "process",
+          "children": [
+            {"id": "tablet.coating.film_coating", "name": "Film coating", "level": "step"}
+          ]
+        }
+      ]
+    },
+    {
+      "id": "cleaning",
+      "name": "Cleaning",
+      "level": "area",
+      "children": [
+        {
+          "id": "cleaning.equipment_cleaning",
+          "name": "Equipment cleaning",
+          "level": "process",
+          "children": [
+            {"id": "cleaning.equipment_cleaning.granulator_cleaning", "name": "Granulator cleaning", "level": "step"}
+          ]
+        },
+        {
+          "id": "cleaning.line_clearance",
+          "name": "Line clearance",
+          "level": "process",
+          "children": [
+            {"id": "cleaning.line_clearance.batch_changeover", "name": "Batch changeover", "level": "step"}
+          ]
+        }
+      ]
+    },
+    {
+      "id": "quality",
+      "name": "Quality",
+      "level": "area",
+      "children": [
+        {
+          "id": "quality.sampling",
+          "name": "Sampling",
+          "level": "process",
+          "children": [
+            {"id": "quality.sampling.in_process_sampling", "name": "In-process sampling", "level": "step"}
+          ]
+        },
+        {
+          "id": "quality.deviations",
+          "name": "Deviations",
+          "level": "process",
+          "children": [
+            {"id": "quality.deviations.deviation_handling", "name": "Deviation handling", "level": "step"}
+          ]
+        }
+      ]
+    }
+  ],
+  "sites": ["Nordhavn", "Riverton", "Lakeshore"],
+  "product_generations": ["Gen1", "Gen2"],
+  "equipment": [
+    {"id": "BAL-01", "name": "Dispensing balance"},
+    {"id": "HSG-200", "name": "High-shear granulator"},
+    {"id": "TSG-30", "name": "Twin-screw granulator"},
+    {"id": "FBD-500", "name": "Fluid bed dryer"},
+    {"id": "MIL-10", "name": "Cone mill"},
+    {"id": "TP-36", "name": "Rotary tablet press"},
+    {"id": "CT-150", "name": "Perforated pan film coater"}
+  ],
+  "statuses": ["draft", "effective", "retired"]
+}
