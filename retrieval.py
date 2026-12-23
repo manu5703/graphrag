@@ -551,38 +551,40 @@ def print_result(result: dict[str, Any]) -> None:
 
 # ---------- graph queries (shared by graph_rag.py and the eval) ----------
 # Plain openCypher with parameters, so the same text runs on Neo4j and Neptune.
+# Every labelled node pattern carries corpus: $corpus; load_graph.CorpusGraph supplies
+# the value and refuses queries without it, so a corpus never sees the other's nodes.
 
 # Effective documents at a process step, narrowed by whichever of site, product and
 # equipment are given (a NULL parameter means "any").
 _IN_SCOPE = """
-MATCH (d:Document {status: 'effective'})-[:BELONGS_TO]->(:ProcessNode {id: $node})
-WHERE ($site IS NULL OR (d)-[:APPLIES_TO_SITE]->(:Site {name: $site}))
-  AND ($product IS NULL OR (d)-[:APPLIES_TO_PRODUCT]->(:ProductGeneration {name: $product}))
-  AND ($equipment IS NULL OR (d)-[:USES_EQUIPMENT]->(:Equipment {id: $equipment}))
+MATCH (d:Document {corpus: $corpus, status: 'effective'})-[:BELONGS_TO]->(:ProcessNode {corpus: $corpus, id: $node})
+WHERE ($site IS NULL OR (d)-[:APPLIES_TO_SITE]->(:Site {corpus: $corpus, name: $site}))
+  AND ($product IS NULL OR (d)-[:APPLIES_TO_PRODUCT]->(:ProductGeneration {corpus: $corpus, name: $product}))
+  AND ($equipment IS NULL OR (d)-[:USES_EQUIPMENT]->(:Equipment {corpus: $corpus, id: $equipment}))
 """
 
 SCOPE_OPTIONS = _IN_SCOPE + """
-MATCH (d)-[:APPLIES_TO_SITE]->(s:Site), (d)-[:APPLIES_TO_PRODUCT]->(p:ProductGeneration)
+MATCH (d)-[:APPLIES_TO_SITE]->(s:Site {corpus: $corpus}), (d)-[:APPLIES_TO_PRODUCT]->(p:ProductGeneration {corpus: $corpus})
 RETURN collect(DISTINCT s.name) AS sites, collect(DISTINCT p.name) AS products
 """
 
 DOCS_IN_SCOPE = _IN_SCOPE + """
-OPTIONAL MATCH (d)-[:REFERENCES]->(r:Document {status: 'effective'})
+OPTIONAL MATCH (d)-[:REFERENCES]->(r:Document {corpus: $corpus, status: 'effective'})
 RETURN d.doc_id AS doc_id, collect(DISTINCT r.doc_id) AS refs ORDER BY doc_id
 """
 
 REFERENCED_BY = """
-MATCH (src:Document {status: 'effective'})-[:REFERENCES {ref_number: $number}]->(:Document)
+MATCH (src:Document {corpus: $corpus, status: 'effective'})-[:REFERENCES {ref_number: $number}]->(:Document {corpus: $corpus})
 RETURN DISTINCT src.doc_id AS doc_id ORDER BY doc_id
 """
 
 REFERS_TO = """
-MATCH (:Document {doc_id: $doc_id})-[r:REFERENCES]->(t:Document)
+MATCH (:Document {corpus: $corpus, doc_id: $doc_id})-[r:REFERENCES]->(t:Document {corpus: $corpus})
 RETURN r.ref_number AS ref_number, t.doc_id AS doc_id ORDER BY ref_number
 """
 
 SUPERSEDED_BY = """
-MATCH (new:Document)-[:SUPERSEDES]->(old:Document {doc_number: $number})
+MATCH (new:Document {corpus: $corpus})-[:SUPERSEDES]->(old:Document {corpus: $corpus, doc_number: $number})
 RETURN new.doc_id AS doc_id ORDER BY doc_id
 """
 

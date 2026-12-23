@@ -8,11 +8,16 @@ document version re-points REFERENCES, and a removed document is deleted.
 Queries use only openCypher that Neptune also supports (parameters, UNWIND,
 MERGE, SET, no APOC). Uniqueness constraints are created on Neo4j only.
 
+Both corpora share one database (Neo4j Community has only one), so every node
+carries a corpus property and every query is limited to CORPUS. CorpusGraph
+enforces that: it supplies $corpus and refuses a query that doesn't use it.
+
     python load_graph.py              # sync the graph
     python load_graph.py --dry-run    # print the differences, write nothing
     python load_graph.py --stats      # node and edge counts
-    python load_graph.py --export     # write data/graph_export.json
-    python load_graph.py --wipe       # delete everything in the graph (asks first)
+    python load_graph.py --export     # write data/<corpus>/graph_export.json
+    python load_graph.py --wipe       # delete this corpus's nodes (asks first)
+    python load_graph.py --adopt-legacy  # once: tag nodes from before corpora as synthetic
 """
 
 from __future__ import annotations
@@ -45,6 +50,31 @@ class GraphClient(Protocol):
     def run(self, query: str, params: dict[str, Any] | None = None) -> list[dict[str, Any]]: ...
 
 
+LEGACY_COUNT = "MATCH (n) WHERE n.corpus IS NULL RETURN count(n) AS c"
+ADOPT_LEGACY = "MATCH (n) WHERE n.corpus IS NULL SET n.corpus = $corpus RETURN count(n) AS c"
+# The only statements allowed to touch the whole database: schema admin and the legacy check.
+GLOBAL_QUERIES = frozenset({*schema.NEO4J_CONSTRAINTS, *schema.NEO4J_LEGACY_CONSTRAINTS, LEGACY_COUNT})
+
+
+class CorpusGraph:
+    """A GraphClient limited to one corpus: it adds $corpus to every query's parameters.
+
+    A query that doesn't mention $corpus would read or write the other corpus too, so it
+    is refused, unless it is one of the GLOBAL_QUERIES.
+    """
+
+    def __init__(self, client: GraphClient, corpus: str) -> None:
+        self.client, self.corpus, self.backend = client, corpus, client.backend
+
+    def run(self, query: str, params: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+        if "$corpus" not in query and query not in GLOBAL_QUERIES:
+            raise GraphError(f"query is not limited to a corpus (no $corpus): {query.strip()[:80]}")
+        return self.client.run(query, {**(params or {}), "corpus": self.corpus})
+
+    def close(self) -> None:
+        getattr(self.client, "close", lambda: None)()
+
+
 class Neo4jClient:
     backend = "neo4j"
 
@@ -62,15 +92,12 @@ class Neo4jClient:
         self.driver.close()
 
 
-def make_graph_client(settings: Settings) -> GraphClient:
-    # Until nodes carry a corpus, sync() would delete the synthetic graph when loading another corpus.
-    if settings.corpus != "synthetic":
-        raise GraphError(f"CORPUS={settings.corpus}: the graph is not corpus-aware yet, so only CORPUS=synthetic may use it")
+def make_graph_client(settings: Settings) -> CorpusGraph:
     if settings.graph_backend == "neptune":
         raise GraphError("Neptune backend is step 10 (and blocked on this account's Free Plan)")
     if not settings.neo4j_password:
         raise GraphError("NEO4J_PASSWORD is empty: set it in .env")
-    return Neo4jClient(settings.neo4j_uri, settings.neo4j_user, settings.neo4j_password)
+    return CorpusGraph(Neo4jClient(settings.neo4j_uri, settings.neo4j_user, settings.neo4j_password), settings.corpus)
 
 
 # ---------- desired graph (pure) ----------
@@ -166,14 +193,19 @@ def build_desired(taxonomy: dict[str, Any], registry: dict[str, Any], indexed: s
 # ---------- current graph and diff ----------
 
 
+def _strip_corpus(props: dict[str, Any]) -> dict[str, Any]:
+    return {k: v for k, v in props.items() if k != schema.CORPUS_PROPERTY}
+
+
 def read_current(client: GraphClient) -> Graph:
+    """This corpus's part of the database, without the corpus property (the Graph model has none)."""
     g = Graph()
     for label, key in schema.NODE_KEYS.items():
-        for row in client.run(f"MATCH (n:{label}) RETURN properties(n) AS p"):
-            g.nodes[(label, row["p"][key])] = row["p"]
+        for row in client.run(f"MATCH (n:{label} {{corpus: $corpus}}) RETURN properties(n) AS p"):
+            g.nodes[(label, row["p"][key])] = _strip_corpus(row["p"])
     rows = client.run(
-        "MATCH (a)-[r]->(b) RETURN type(r) AS t, labels(a) AS la, properties(a) AS pa, "
-        "labels(b) AS lb, properties(b) AS pb, properties(r) AS pr"
+        "MATCH (a {corpus: $corpus})-[r]->(b {corpus: $corpus}) RETURN type(r) AS t, labels(a) AS la, "
+        "properties(a) AS pa, labels(b) AS lb, properties(b) AS pb, properties(r) AS pr"
     )
     for row in rows:
         la, lb = row["la"][0], row["lb"][0]
@@ -221,25 +253,38 @@ def apply(client: GraphClient, desired: Graph, d: Diff) -> None:
         by_label[node[0]].append({"key": node[1], "props": desired.nodes[node]})
     for label, rows in by_label.items():
         key = schema.NODE_KEYS[label]
-        client.run(f"UNWIND $rows AS row MERGE (n:{label} {{{key}: row.key}}) SET n = row.props", {"rows": rows})
+        # SET n = props would drop corpus, so it is set again in the same statement.
+        client.run(f"UNWIND $rows AS row MERGE (n:{label} {{corpus: $corpus, {key}: row.key}}) "
+                   "SET n = row.props, n.corpus = $corpus", {"rows": rows})
     for (rel, la, lb), rows in _edge_groups(d.delete_edges).items():
         ka, kb = schema.NODE_KEYS[la], schema.NODE_KEYS[lb]
-        client.run(f"UNWIND $rows AS row MATCH (a:{la} {{{ka}: row.a}})-[r:{rel}]->(b:{lb} {{{kb}: row.b}}) DELETE r", {"rows": rows})
+        client.run(f"UNWIND $rows AS row MATCH (a:{la} {{corpus: $corpus, {ka}: row.a}})-[r:{rel}]->"
+                   f"(b:{lb} {{corpus: $corpus, {kb}: row.b}}) DELETE r", {"rows": rows})
     for (rel, la, lb), rows in _edge_groups(d.create_edges).items():
         ka, kb = schema.NODE_KEYS[la], schema.NODE_KEYS[lb]
         client.run(
-            f"UNWIND $rows AS row MATCH (a:{la} {{{ka}: row.a}}), (b:{lb} {{{kb}: row.b}}) "
+            f"UNWIND $rows AS row MATCH (a:{la} {{corpus: $corpus, {ka}: row.a}}), (b:{lb} {{corpus: $corpus, {kb}: row.b}}) "
             f"MERGE (a)-[r:{rel}]->(b) SET r = row.props",
             {"rows": rows},
         )
     for label in {n[0] for n in d.delete_nodes}:
         keys = [n[1] for n in d.delete_nodes if n[0] == label]
-        client.run(f"UNWIND $keys AS k MATCH (n:{label} {{{schema.NODE_KEYS[label]}: k}}) DETACH DELETE n", {"keys": keys})
+        client.run(f"UNWIND $keys AS k MATCH (n:{label} {{corpus: $corpus, {schema.NODE_KEYS[label]}: k}}) DETACH DELETE n",
+                   {"keys": keys})
+
+
+def check_no_legacy_nodes(client: GraphClient) -> None:
+    """Nodes without a corpus would be invisible to read_current and collide on MERGE."""
+    rows = client.run(LEGACY_COUNT)
+    if rows and rows[0]["c"]:
+        raise GraphError(f"{rows[0]['c']} nodes have no corpus (loaded before corpora existed); "
+                         "run CORPUS=synthetic python load_graph.py --adopt-legacy")
 
 
 def sync(client: GraphClient, desired: Graph, dry_run: bool = False) -> Diff:
+    check_no_legacy_nodes(client)
     if client.backend == "neo4j" and not dry_run:
-        for statement in schema.NEO4J_CONSTRAINTS:
+        for statement in (*schema.NEO4J_LEGACY_CONSTRAINTS, *schema.NEO4J_CONSTRAINTS):
             client.run(statement)
     d = diff(desired, read_current(client))
     if not dry_run and not d.empty():
@@ -251,8 +296,10 @@ def sync(client: GraphClient, desired: Graph, dry_run: bool = False) -> Diff:
 
 
 def stats(client: GraphClient) -> dict[str, dict[str, int]]:
-    nodes = {label: client.run(f"MATCH (n:{label}) RETURN count(n) AS c")[0]["c"] for label in schema.NODE_KEYS}
-    edges = {rel: client.run(f"MATCH ()-[r:{rel}]->() RETURN count(r) AS c")[0]["c"] for rel in schema.RELATIONSHIPS}
+    nodes = {label: client.run(f"MATCH (n:{label} {{corpus: $corpus}}) RETURN count(n) AS c")[0]["c"]
+             for label in schema.NODE_KEYS}
+    edges = {rel: client.run(f"MATCH ({{corpus: $corpus}})-[r:{rel}]->() RETURN count(r) AS c")[0]["c"]
+             for rel in schema.RELATIONSHIPS}
     return {"nodes": nodes, "edges": edges}
 
 
@@ -280,6 +327,7 @@ def main() -> None:
     group.add_argument("--stats", action="store_true")
     group.add_argument("--export", action="store_true")
     group.add_argument("--wipe", action="store_true")
+    group.add_argument("--adopt-legacy", action="store_true", help="tag nodes that have no corpus as CORPUS (synthetic only)")
     parser.add_argument("--yes", action="store_true", help="with --wipe: skip the confirmation prompt")
     args = parser.parse_args()
     s = get_settings()
@@ -291,11 +339,17 @@ def main() -> None:
             export(read_current(client), s.data_dir / "graph_export.json")
             print(f"exported -> {s.data_dir / 'graph_export.json'}")
         elif args.wipe:
-            count = client.run("MATCH (n) RETURN count(n) AS c")[0]["c"]
-            if not args.yes and input(f"Delete all {count} nodes in {s.neo4j_uri}? Type 'yes': ").strip() != "yes":
+            count = client.run("MATCH (n {corpus: $corpus}) RETURN count(n) AS c")[0]["c"]
+            prompt = f"Delete all {count} {s.corpus} nodes in {s.neo4j_uri}? Type 'yes': "
+            if not args.yes and input(prompt).strip() != "yes":
                 sys.exit("cancelled; nothing deleted")
-            client.run("MATCH (n) DETACH DELETE n")
-            print(f"deleted {count} nodes")
+            client.run("MATCH (n {corpus: $corpus}) DETACH DELETE n")
+            print(f"deleted {count} {s.corpus} nodes")
+        elif args.adopt_legacy:
+            # Only the synthetic corpus existed before corpora, so its nodes are the only legacy nodes.
+            if s.corpus != "synthetic":
+                raise GraphError("legacy nodes are synthetic: run with CORPUS=synthetic")
+            print(f"tagged {client.run(ADOPT_LEGACY)[0]['c']} nodes as corpus={s.corpus}")
         else:
             d = sync(client, load_desired(s), dry_run=args.dry_run)
             print(("dry run: " if args.dry_run else "") + d.summary())

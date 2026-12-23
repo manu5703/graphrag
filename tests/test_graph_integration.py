@@ -17,10 +17,10 @@ LABELS = json.loads(S.doc_labels_path.read_text())["documents"]
 def graph():
     try:
         client = lg.make_graph_client(S)
-        client.run("RETURN 1")
+        client.client.run("RETURN 1")  # the raw driver: a connectivity check needs no corpus
     except Exception as e:  # no password, not installed, or not running
         pytest.skip(f"Neo4j not available: {e}")
-    if client.run("MATCH (d:Document) RETURN count(d) AS c")[0]["c"] == 0:
+    if client.run("MATCH (d:Document {corpus: $corpus}) RETURN count(d) AS c")[0]["c"] == 0:
         pytest.skip("graph is empty: run python load_graph.py")
     return client
 

@@ -9,6 +9,9 @@ Design notes:
 - README's ProcessStep entity is a ProcessNode with level "step".
 - The LLM never adds labels or values: tag_output_schema() limits it to taxonomy
   values with JSON-schema enums.
+- Every node in the database also carries CORPUS_PROPERTY ("synthetic" or "real").
+  It partitions one database between corpora; it is not part of the model below,
+  so load_graph.py adds it on write and strips it on read. Keys are unique per corpus.
 
 Run `python schema.py` to print the schema and the tag output schema.
 """
@@ -77,10 +80,19 @@ CHUNK_METADATA: dict[str, type] = {
 # Metadata used in query-time filters (scope and version control).
 FILTERABLE_METADATA = ("doc_number", "status", "sites", "products", "process_node")
 
-# Neo4j only. Neptune has no constraints, so load_graph.py upserts with MERGE on the key.
+CORPUS_PROPERTY = "corpus"
+
+# Neo4j only. Neptune has no constraints, so load_graph.py upserts with MERGE on (corpus, key).
+# Composite uniqueness: the same key (a Site name, a ProcessNode id) may exist once per corpus.
 NEO4J_CONSTRAINTS: tuple[str, ...] = tuple(
-    f"CREATE CONSTRAINT {label.lower()}_{key} IF NOT EXISTS FOR (n:{label}) REQUIRE n.{key} IS UNIQUE"
+    f"CREATE CONSTRAINT {label.lower()}_{CORPUS_PROPERTY}_{key} IF NOT EXISTS "
+    f"FOR (n:{label}) REQUIRE (n.{CORPUS_PROPERTY}, n.{key}) IS UNIQUE"
     for label, key in NODE_KEYS.items()
+)
+# Single-key constraints from before corpora. They would stop the second corpus from
+# reusing a key, so load_graph.py drops them.
+NEO4J_LEGACY_CONSTRAINTS: tuple[str, ...] = tuple(
+    f"DROP CONSTRAINT {label.lower()}_{key} IF EXISTS" for label, key in NODE_KEYS.items()
 )
 
 
