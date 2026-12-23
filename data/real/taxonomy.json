@@ -1,0 +1,93 @@
+{
+  "version": "1",
+  "note": "Real corpus (public ClinicalTrials.gov protocols). Same schema labels as the synthetic taxonomy, read as: process_tree = therapeutic area > indication, product_generations = investigational product (comparators are not values). sites and equipment are unused. Approved 2026-12-23.",
+  "process_tree": [
+    {
+      "id": "endocrinology",
+      "name": "Endocrinology",
+      "level": "area",
+      "children": [
+        {
+          "id": "endocrinology.type_2_diabetes",
+          "name": "Type 2 diabetes",
+          "level": "process"
+        }
+      ]
+    },
+    {
+      "id": "dermatology",
+      "name": "Dermatology",
+      "level": "area",
+      "children": [
+        {
+          "id": "dermatology.atopic_dermatitis",
+          "name": "Atopic dermatitis",
+          "level": "process"
+        }
+      ]
+    },
+    {
+      "id": "ophthalmology",
+      "name": "Ophthalmology",
+      "level": "area",
+      "children": [
+        {
+          "id": "ophthalmology.dry_eye_disease",
+          "name": "Dry eye disease",
+          "level": "process"
+        }
+      ]
+    },
+    {
+      "id": "hepatology",
+      "name": "Hepatology",
+      "level": "area",
+      "children": [
+        {
+          "id": "hepatology.chronic_hepatitis_c",
+          "name": "Chronic hepatitis C",
+          "level": "process"
+        }
+      ]
+    },
+    {
+      "id": "neurology",
+      "name": "Neurology",
+      "level": "area",
+      "children": [
+        {
+          "id": "neurology.status_epilepticus",
+          "name": "Status epilepticus",
+          "level": "process"
+        }
+      ]
+    },
+    {
+      "id": "cardiology",
+      "name": "Cardiology",
+      "level": "area",
+      "children": [
+        {
+          "id": "cardiology.heart_failure",
+          "name": "Heart failure",
+          "level": "process"
+        }
+      ]
+    }
+  ],
+  "sites": [],
+  "product_generations": [
+    "Dulaglutide",
+    "Baricitinib",
+    "Voclosporin ophthalmic solution",
+    "Sofosbuvir/velpatasvir",
+    "Midazolam oromucosal solution",
+    "Fluid restriction"
+  ],
+  "equipment": [],
+  "statuses": [
+    "draft",
+    "effective",
+    "retired"
+  ]
+}

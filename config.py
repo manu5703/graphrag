@@ -60,12 +60,20 @@ DEFAULTS: dict[str, str] = {
     "CANDIDATES": "20",
     "RRF_K": "60",
     "EXPAND_HOPS": "1",
-    # Chunking: one chunk per section; a bigger section is an error, not a split.
+    # Chunking. "section": one chunk per section, a bigger one is an error (synthetic default).
+    # "split": numbered sections, long ones packed into paragraph chunks with overlap (real default).
+    # Empty means the corpus default in CORPUS_CHUNK_STRATEGY.
+    "CHUNK_STRATEGY": "",
     "CHUNK_MAX_TOKENS": "512",
+    "CHUNK_TARGET_TOKENS": "400",
+    "CHUNK_OVERLAP_TOKENS": "60",
+    "CHUNK_TABLE_MAX_TOKENS": "1500",
 }
 
 CORPORA = ("synthetic", "real")
 CORPUS_VECTOR_INDEX = {"synthetic": "sop-chunks", "real": "protocol-chunks"}
+CHUNK_STRATEGIES = ("section", "split")
+CORPUS_CHUNK_STRATEGY = {"synthetic": "section", "real": "split"}
 GRAPH_BACKENDS = ("neo4j", "neptune")
 RERANK_BACKENDS = ("bedrock", "local", "none")
 VECTOR_BACKENDS = ("local", "s3vectors")
@@ -99,7 +107,11 @@ class Settings:
     candidates: int
     rrf_k: int
     expand_hops: int
+    chunk_strategy: str
     chunk_max_tokens: int
+    chunk_target_tokens: int
+    chunk_overlap_tokens: int
+    chunk_table_max_tokens: int
     # Paths come from the repo layout and the corpus, never from the environment.
     # None means "derive from corpus" (see corpus_paths); tests override single paths with replace().
     docs_dir: Path = None  # type: ignore[assignment]
@@ -128,6 +140,11 @@ class Settings:
         _check(self.corpus in CORPORA, f"CORPUS must be one of {CORPORA}")
         if not self.vector_index:
             object.__setattr__(self, "vector_index", CORPUS_VECTOR_INDEX[self.corpus])
+        if not self.chunk_strategy:
+            object.__setattr__(self, "chunk_strategy", CORPUS_CHUNK_STRATEGY[self.corpus])
+        _check(self.chunk_strategy in CHUNK_STRATEGIES, f"CHUNK_STRATEGY must be one of {CHUNK_STRATEGIES}")
+        _check(0 <= self.chunk_overlap_tokens < self.chunk_target_tokens <= self.chunk_table_max_tokens,
+               "need 0 <= CHUNK_OVERLAP_TOKENS < CHUNK_TARGET_TOKENS <= CHUNK_TABLE_MAX_TOKENS")
         for name, path in corpus_paths(self.corpus).items():
             if getattr(self, name) is None:
                 object.__setattr__(self, name, path)  # frozen dataclass: set once, here

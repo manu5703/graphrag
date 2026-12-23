@@ -1,103 +1,201 @@
 {
-  "_note": "Gold cover metadata, read by hand from each PDF's cover page and running footer (2026-12-23). Used to score the Nova cover extractor: python parse.py --score.",
+  "_note": "Gold labels, checked by hand (2026-12-23): cover metadata from each PDF's cover page and footer (python parse.py --score), and taxonomy tags (python tag.py --score).",
   "documents": {
     "NCT02576938_Prot_001": {
       "nct_id": "NCT02576938",
       "protocol_id": "I4V-MC-JAHG",
       "version_kind": "original",
       "version_number": "",
-      "version_date": "2015-09-30"
+      "version_date": "2015-09-30",
+      "doc_id": "I4V-MC-JAHG@0",
+      "sites": [],
+      "product_generations": [
+        "Baricitinib"
+      ],
+      "process_node": "dermatology.atopic_dermatitis",
+      "equipment": []
     },
     "NCT02576938_Prot_005": {
       "nct_id": "NCT02576938",
       "protocol_id": "I4V-MC-JAHG",
       "version_kind": "amendment",
       "version_number": "d",
-      "version_date": "2016-06-24"
+      "version_date": "2016-06-24",
+      "doc_id": "I4V-MC-JAHG@4",
+      "sites": [],
+      "product_generations": [
+        "Baricitinib"
+      ],
+      "process_node": "dermatology.atopic_dermatitis",
+      "equipment": []
     },
     "NCT02597049_Prot_000": {
       "nct_id": "NCT02597049",
       "protocol_id": "H9X-MC-GBGE",
       "version_kind": "amendment",
       "version_number": "a",
-      "version_date": "2015-08-21"
+      "version_date": "2015-08-21",
+      "doc_id": "H9X-MC-GBGE@1",
+      "sites": [],
+      "product_generations": [
+        "Dulaglutide"
+      ],
+      "process_node": "endocrinology.type_2_diabetes",
+      "equipment": []
     },
     "NCT02597049_Prot_001": {
       "nct_id": "NCT02597049",
       "protocol_id": "H9X-MC-GBGE",
       "version_kind": "amendment",
       "version_number": "b",
-      "version_date": "2016-03-28"
+      "version_date": "2016-03-28",
+      "doc_id": "H9X-MC-GBGE@2",
+      "sites": [],
+      "product_generations": [
+        "Dulaglutide"
+      ],
+      "process_node": "endocrinology.type_2_diabetes",
+      "equipment": []
     },
     "NCT02722837_Prot_001": {
       "nct_id": "NCT02722837",
       "protocol_id": "GS-US-342-1522",
       "version_kind": "amendment",
       "version_number": "1",
-      "version_date": "2015-12-03"
+      "version_date": "2015-12-03",
+      "doc_id": "GS-US-342-1522@1",
+      "sites": [],
+      "product_generations": [
+        "Sofosbuvir/velpatasvir"
+      ],
+      "process_node": "hepatology.chronic_hepatitis_c",
+      "equipment": []
     },
     "NCT02781558_Prot_001": {
       "nct_id": "NCT02781558",
       "protocol_id": "GS-US-342-2097",
       "version_kind": "amendment",
       "version_number": "1",
-      "version_date": "2016-04-04"
+      "version_date": "2016-04-04",
+      "doc_id": "GS-US-342-2097@1",
+      "sites": [],
+      "product_generations": [
+        "Sofosbuvir/velpatasvir"
+      ],
+      "process_node": "hepatology.chronic_hepatitis_c",
+      "equipment": []
     },
     "NCT03336645_Prot_001": {
       "nct_id": "NCT03336645",
       "protocol_id": "SHP615-301",
       "version_kind": "original",
       "version_number": "",
-      "version_date": "2017-03-20"
+      "version_date": "2017-03-20",
+      "doc_id": "SHP615-301@0",
+      "sites": [],
+      "product_generations": [
+        "Midazolam oromucosal solution"
+      ],
+      "process_node": "neurology.status_epilepticus",
+      "equipment": []
     },
     "NCT03336645_Prot_004": {
       "nct_id": "NCT03336645",
       "protocol_id": "SHP615-301",
       "version_kind": "amendment",
       "version_number": "3",
-      "version_date": "2017-12-18"
+      "version_date": "2017-12-18",
+      "doc_id": "SHP615-301@3",
+      "sites": [],
+      "product_generations": [
+        "Midazolam oromucosal solution"
+      ],
+      "process_node": "neurology.status_epilepticus",
+      "equipment": []
     },
     "NCT03597139_Prot_000": {
       "nct_id": "NCT03597139",
       "protocol_id": "AUR-VOS-2017-01",
       "version_kind": "version",
       "version_number": "1.0",
-      "version_date": "2018-03-12"
+      "version_date": "2018-03-12",
+      "doc_id": "AUR-VOS-2017-01@1",
+      "sites": [],
+      "product_generations": [
+        "Voclosporin ophthalmic solution"
+      ],
+      "process_node": "ophthalmology.dry_eye_disease",
+      "equipment": []
     },
     "NCT03597139_Prot_001": {
       "nct_id": "NCT03597139",
       "protocol_id": "AUR-VOS-2017-01",
       "version_kind": "version",
       "version_number": "2.0",
-      "version_date": "2018-06-20"
+      "version_date": "2018-06-20",
+      "doc_id": "AUR-VOS-2017-01@2",
+      "sites": [],
+      "product_generations": [
+        "Voclosporin ophthalmic solution"
+      ],
+      "process_node": "ophthalmology.dry_eye_disease",
+      "equipment": []
     },
     "NCT03597139_Prot_002": {
       "nct_id": "NCT03597139",
       "protocol_id": "AUR-VOS-2017-01",
       "version_kind": "version",
       "version_number": "3.0",
-      "version_date": "2018-07-02"
+      "version_date": "2018-07-02",
+      "doc_id": "AUR-VOS-2017-01@3",
+      "sites": [],
+      "product_generations": [
+        "Voclosporin ophthalmic solution"
+      ],
+      "process_node": "ophthalmology.dry_eye_disease",
+      "equipment": []
     },
     "NCT04147650_Prot_002": {
       "nct_id": "NCT04147650",
       "protocol_id": "AUR-VOS-2019-01",
       "version_kind": "version",
       "version_number": "3.0",
-      "version_date": "2020-06-26"
+      "version_date": "2020-06-26",
+      "doc_id": "AUR-VOS-2019-01@3",
+      "sites": [],
+      "product_generations": [
+        "Voclosporin ophthalmic solution"
+      ],
+      "process_node": "ophthalmology.dry_eye_disease",
+      "equipment": []
     },
     "NCT04551729_Prot_000": {
       "nct_id": "NCT04551729",
       "protocol_id": "NL75112.091.20",
       "version_kind": "version",
       "version_number": "2.0",
-      "version_date": "2020-11-30"
+      "version_date": "2020-11-30",
+      "doc_id": "NL75112.091.20@2",
+      "sites": [],
+      "product_generations": [
+        "Fluid restriction"
+      ],
+      "process_node": "cardiology.heart_failure",
+      "equipment": []
     },
     "NCT04551729_Prot_001": {
       "nct_id": "NCT04551729",
       "protocol_id": "NL75112.091.20",
       "version_kind": "version",
       "version_number": "4.4",
-      "version_date": "2024-05-15"
+      "version_date": "2024-05-15",
+      "doc_id": "NL75112.091.20@4.4",
+      "sites": [],
+      "product_generations": [
+        "Fluid restriction"
+      ],
+      "process_node": "cardiology.heart_failure",
+      "equipment": []
     }
   }
 }

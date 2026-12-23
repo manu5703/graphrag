@@ -188,6 +188,8 @@ def tag_output_schema(taxonomy: dict[str, Any]) -> dict[str, Any]:
     """JSON schema for tag.py's structured LLM output, values restricted to the taxonomy."""
 
     def enum_list(values: list[str]) -> dict[str, Any]:
+        if not values:  # a field this taxonomy doesn't use (the real corpus has no sites): must stay empty
+            return {"type": "array", "items": {"type": "string"}, "maxItems": 0}
         return {"type": "array", "items": {"type": "string", "enum": values}, "minItems": 1, "uniqueItems": True}
 
     return {
@@ -198,7 +200,8 @@ def tag_output_schema(taxonomy: dict[str, Any]) -> dict[str, Any]:
             "sites": enum_list(list(taxonomy["sites"])),
             "product_generations": enum_list(list(taxonomy["product_generations"])),
             "process_node": {"type": "string", "enum": leaf_process_ids(taxonomy)},
-            "equipment": {**enum_list([e["id"] for e in taxonomy["equipment"]]), "minItems": 0},
+            "equipment": {**enum_list([e["id"] for e in taxonomy["equipment"]]), "minItems": 0}
+            if taxonomy["equipment"] else enum_list([]),
         },
     }
 

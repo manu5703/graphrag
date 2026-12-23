@@ -89,3 +89,14 @@ def test_replace_keeps_overridden_path(tmp_path):
     s = load_settings(env_file=tmp_path / "none", environ={})
     r = replace(s, results_dir=tmp_path / "results")
     assert r.results_dir == tmp_path / "results" and r.docs_dir == s.docs_dir
+
+
+def test_chunk_strategy_defaults_per_corpus_and_is_checked(tmp_path):
+    none = tmp_path / "none"
+    assert load_settings(env_file=none, environ={}).chunk_strategy == "section"
+    assert load_settings(env_file=none, environ={"CORPUS": "real"}).chunk_strategy == "split"
+    assert load_settings(env_file=none, environ={"CHUNK_STRATEGY": "split"}).chunk_strategy == "split"
+    with pytest.raises(ValueError, match="CHUNK_STRATEGY"):
+        load_settings(env_file=none, environ={"CHUNK_STRATEGY": "sentences"})
+    with pytest.raises(ValueError, match="CHUNK_OVERLAP"):
+        load_settings(env_file=none, environ={"CHUNK_OVERLAP_TOKENS": "400"})
