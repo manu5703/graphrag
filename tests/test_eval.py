@@ -204,3 +204,101 @@ def test_run_resume_and_report(tmp_path, settings, monkeypatch):
     text = md.read_text()
     assert "| vector | 2/2 |" in text and "### graph" in text and "error: RuntimeError: throttled" in text
     assert "| version | 1 | 1 | 0 |" in text
+
+
+# ---------- real corpus: split chunks, trial scope, the question file ----------
+
+REAL_CHUNKS = {
+    "GS-US-342-2097@1#6.2.1~0": ("effective", [], ["Sofosbuvir/velpatasvir"], "Screened within 28 days; extended to 42 days for liver biopsy."),
+    "GS-US-342-1522@1#6.2.1": ("effective", [], ["Sofosbuvir/velpatasvir"], "Screened within 28 days; 42 days with sponsor approval."),
+    "I4V-MC-JAHG@0#5.1~1": ("retired", [], ["Baricitinib"], ">10% of body surface area involvement."),
+}
+REAL_INDEX = BM25Index(list(REAL_CHUNKS), [v[3].lower().split() for v in REAL_CHUNKS.values()],
+                       [v[3] for v in REAL_CHUNKS.values()], [meta(k, *v[:3]) for k, v in REAL_CHUNKS.items()])
+
+
+def real_score(q, *turns):
+    return ev.score_question(q, {"id": q["id"], "mode": "m", "turns": list(turns), "error": None}, REAL_INDEX)
+
+
+def real_cite(cid):
+    m = REAL_INDEX.chunk(cid).metadata
+    return {"chunk_id": cid, "status": m["status"], "label": f"{m['doc_number']} v{m['version']} §{m['section']}"}
+
+
+def test_version_wording_is_one_fact():
+    assert ev.contains("It was replaced by AUR-VOS-2017-01 v3.", "version 3")
+    assert ev.contains("Version 3.0 replaced it.", "version 3")
+    assert not ev.contains("Version 2 replaced it.", "version 3")
+
+
+def test_a_part_of_a_split_section_counts_as_that_section():
+    assert ev.section_id("GS-US-342-2097@1#6.2.1~0") == "GS-US-342-2097@1#6.2.1"
+    assert ev.section_id("GS-US-342-1522@1#6.2.1") == "GS-US-342-1522@1#6.2.1"
+    q = question("r33", "clarify", scope_given={"product": None}, clarification_reply={"trial": "GS-US-342-2097"},
+                 expected=[{"doc_number": "GS-US-342-2097", "version": "1", "section": "6.2.1"}],
+                 must_contain=["28 days", "42 days"], modality=None, forbidden=["GS-US-342-1522"])
+    t = turn("28 days, up to 42 days.", retrieved=["GS-US-342-2097@1#6.2.1~0"])
+    t["citations"] = [real_cite("GS-US-342-2097@1#6.2.1~0")]
+    s = real_score(q, t)
+    assert s["citation_ok"] and s["citation_precision"] == 1.0 and s["scope_ok"] and s["correct"]
+
+
+def test_citing_the_other_trial_is_a_scope_and_forbidden_error():
+    q = question("r33", "clarify", scope_given={"product": None}, clarification_reply={"trial": "GS-US-342-2097"},
+                 expected=[{"doc_number": "GS-US-342-2097", "version": "1", "section": "6.2.1"}],
+                 must_contain=["28 days"], modality=None, forbidden=["GS-US-342-1522"])
+    t = turn("28 days.", retrieved=["GS-US-342-1522@1#6.2.1"])
+    t["citations"] = [real_cite("GS-US-342-1522@1#6.2.1")]
+    s = real_score(q, t)
+    assert not s["scope_ok"] and s["forbidden"] == ["GS-US-342-1522 v1 §6.2.1"]
+
+
+def test_history_may_cite_a_part_of_the_expected_old_section():
+    q = question("r20", "history", scope_given={"product": None}, modality=None, forbidden=[],
+                 expected=[{"doc_number": "I4V-MC-JAHG", "version": "0", "section": "5.1"}], must_contain=[">10%"])
+    t = turn(">10% before.", retrieved=["I4V-MC-JAHG@0#5.1~1"])
+    t["citations"] = [real_cite("I4V-MC-JAHG@0#5.1~1")]
+    assert real_score(q, t)["version_ok"]
+
+
+def test_filtered_mode_narrows_to_the_trial(monkeypatch):
+    import filtered_rag
+    seen = {}
+    monkeypatch.setattr(filtered_rag, "answer_question", lambda **kw: seen.update(kw) or {})
+    filtered_rag.run("q", trial="GS-US-342-2097", retriever=None, client=None, settings=S)
+    assert seen["scope"]["filter"] == {"$and": [{"status": {"$eq": "effective"}}, {"doc_number": {"$eq": "GS-US-342-2097"}}]}
+    filtered_rag.run("q", site="Riverton", retriever=None, client=None, settings=S)
+    assert "trial" not in seen["scope"]
+
+
+REAL = load_settings(environ={"CORPUS": "real"})
+REAL_QUESTIONS = [json.loads(l) for l in REAL.questions_path.read_text().splitlines() if l.strip()]
+
+
+def test_real_question_file_shape():
+    cats = [q["category"] for q in REAL_QUESTIONS]
+    assert len(REAL_QUESTIONS) == 40 and cats.count("unanswerable") == 5 and cats.count("clarify") == 8
+    assert len({q["id"] for q in REAL_QUESTIONS}) == 40
+    taxonomy = json.loads(REAL.taxonomy_path.read_text())
+    for q in REAL_QUESTIONS:
+        assert set(q["scope_given"]) == {"product"} and q["scope_given"]["product"] in [None, *taxonomy["product_generations"]]
+        assert q["needs_clarification"] == (q["clarification_reply"] is not None) == bool(q["clarify_on"])
+        if q["needs_clarification"]:
+            assert q["clarify_on"] == ["trial"] and q["clarification_reply"]["trial"] in q["valid_options"]["trial"]
+        assert q["answerable"] == bool(q["expected"]) == bool(q["must_contain"])
+
+
+def test_real_facts_are_in_the_expected_sections():
+    """Every required fact appears in the parsed text of its expected sections (needs data/real/chunks.jsonl)."""
+    if not REAL.chunks_path.exists():
+        pytest.skip("real corpus not chunked")
+    text: dict[str, str] = {}
+    for line in REAL.chunks_path.read_text().splitlines():
+        c = json.loads(line)
+        sid = ev.section_id(c["metadata"]["chunk_id"])
+        text[sid] = text.get(sid, "") + "\n" + c["text"]
+    for q in REAL_QUESTIONS:
+        sections = [f"{e['doc_number']}@{e['version']}#{e['section']}" for e in q["expected"]]
+        assert all(s in text for s in sections), q["id"]
+        assert not ev.missing_facts("\n".join(text[s] for s in sections), q["must_contain"]), q["id"]

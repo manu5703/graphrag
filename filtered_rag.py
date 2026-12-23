@@ -23,13 +23,20 @@ MODE = "filtered"
 
 
 def run(question: str, *, site: str | None = None, product: str | None = None, history: bool = False,
-        retriever: Retriever, client: Any, settings: Settings) -> dict[str, Any]:
-    """Answer one question in a given scope; eval.py calls this with a shared retriever and client."""
+        trial: str | None = None, retriever: Retriever, client: Any, settings: Settings) -> dict[str, Any]:
+    """Answer one question in a given scope; eval.py calls this with a shared retriever and client.
+
+    trial (CORPUS=real) narrows the search to one protocol number, as the eval's clarification reply does.
+    """
     flt = scope_filter(site, product, history)
+    scope = {"site": site, "product": product, "history": history, "filter": flt}
+    if trial:
+        flt = {"$and": [*(flt["$and"] if "$and" in flt else [flt]), {"doc_number": {"$eq": trial}}]}
+        scope.update(trial=trial, filter=flt)
     return answer_question(
         mode=MODE,
         question=question,
-        scope={"site": site, "product": product, "history": history, "filter": flt},
+        scope=scope,
         search=lambda: retriever.hybrid_search(question, flt),
         client=client,
         settings=settings,
@@ -44,8 +51,9 @@ def main() -> None:
     parser.add_argument("--site", choices=taxonomy["sites"])
     parser.add_argument("--product", choices=taxonomy["product_generations"])
     parser.add_argument("--history", action="store_true", help="also search retired versions")
+    parser.add_argument("--trial", help="CORPUS=real: search only this protocol number")
     args = parser.parse_args()
-    result = run(args.question, site=args.site, product=args.product, history=args.history,
+    result = run(args.question, site=args.site, product=args.product, history=args.history, trial=args.trial,
                  retriever=make_retriever(s), client=make_bedrock_client(s), settings=s)
     print_result(result)
     if result["error"]:

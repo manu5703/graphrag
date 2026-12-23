@@ -72,8 +72,8 @@ def make_runners(settings: Settings) -> dict[str, Callable[[dict[str, Any]], lis
         if full:
             scope.update({k: v for k, v in (q["clarification_reply"] or {}).items() if v})
         return [filtered_rag.run(q["question"], site=scope.get("site"), product=scope.get("product"),
-                                 history=q["category"] == "history", retriever=retriever, client=client,
-                                 settings=settings)]
+                                 trial=scope.get("trial"), history=q["category"] == "history",
+                                 retriever=retriever, client=client, settings=settings)]
 
     def graph(q: dict[str, Any]) -> list[dict[str, Any]]:
         deps = graph_ready()
@@ -117,6 +117,7 @@ def normalize(text: str) -> str:
     t = re.sub(r"\b(minutes?|mins?)\b", "min", t)
     t = re.sub(r"\b(hours?|hrs?)\b", "h", t)
     t = re.sub(r"(?<=\d)\s*x\s*(?=\d)", " x ", t)
+    t = re.sub(r"\bversion\s+(?=\d)", "v", t)  # "version 3" and the chunk header's "v3" are one fact
     t = re.sub(r"\s+%", "%", t)
     return re.sub(r"\s+", " ", t).strip()
 
@@ -165,6 +166,11 @@ def dollars(tokens_in: int, tokens_out: int) -> float:
     return tokens_in * PRICE_PER_1M["input"] / 1e6 + tokens_out * PRICE_PER_1M["output"] / 1e6
 
 
+def section_id(chunk_id: str) -> str:
+    """doc@version#section of a chunk: the split strategy's "#5.2~1" is part of section 5.2."""
+    return chunk_id.split("~", 1)[0]
+
+
 def true_scope(q: dict[str, Any]) -> dict[str, str]:
     scope = {k: v for k, v in q["scope_given"].items() if v}
     scope.update({k: v for k, v in (q["clarification_reply"] or {}).items() if v})
@@ -208,16 +214,17 @@ def score_question(q: dict[str, Any], record: dict[str, Any], chunks: BM25Index)
     scope = true_scope(q)
     if cited and scope:
         s["scope_ok"] = all((not scope.get("site") or scope["site"] in c.metadata["sites"])
-                            and (not scope.get("product") or scope["product"] in c.metadata["products"]) for c in cited)
+                            and (not scope.get("product") or scope["product"] in c.metadata["products"])
+                            and (not scope.get("trial") or scope["trial"] == c.metadata["doc_number"]) for c in cited)
     if cited:
         allowed_old = expected_chunks if q["category"] == "history" else set()
-        s["version_ok"] = all(c.metadata["status"] == "effective" or c.chunk_id in allowed_old for c in cited)
+        s["version_ok"] = all(c.metadata["status"] == "effective" or section_id(c.chunk_id) in allowed_old for c in cited)
     s["forbidden"] = forbidden_hits(labels, q["forbidden"])
     if q["answerable"] and gave_answer:
         cited_text = "\n".join(c.text for c in cited)
-        s["citation_ok"] = bool(expected_chunks & {c.chunk_id for c in cited}) and not missing_facts(cited_text, q["must_contain"])
+        s["citation_ok"] = bool(expected_chunks & {section_id(c.chunk_id) for c in cited}) and not missing_facts(cited_text, q["must_contain"])
         # A cited chunk earns its place if it is an expected section or states one of the required facts.
-        useful = [c.chunk_id in expected_chunks or any(contains(c.text, f) for f in q["must_contain"]) for c in cited]
+        useful = [section_id(c.chunk_id) in expected_chunks or any(contains(c.text, f) for f in q["must_contain"]) for c in cited]
         s["citation_precision"] = sum(useful) / len(useful) if useful else 0.0
 
     # clarification
