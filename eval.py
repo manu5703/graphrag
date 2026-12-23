@@ -114,6 +114,7 @@ def run_eval(questions: list[dict[str, Any]], modes: list[str], run_dir: Path,
 def normalize(text: str) -> str:
     """Spelling differences that don't change a fact: case, units, the multiplication sign, spacing."""
     t = text.lower().replace("×", "x").replace("\u2009", " ").replace("\u00a0", " ")
+    t = re.sub(r"(?<=\d)-(?=(?:mg|mm|g|ml|kg|days?|weeks?|months?)\b)", " ", t)  # "2-mg tablet" states "2 mg"
     t = re.sub(r"\b(minutes?|mins?)\b", "min", t)
     t = re.sub(r"\b(hours?|hrs?)\b", "h", t)
     t = re.sub(r"(?<=\d)\s*x\s*(?=\d)", " x ", t)
