@@ -119,6 +119,10 @@ class Settings:
     embed_log_path: Path = None  # type: ignore[assignment]
     answers_log_path: Path = None  # type: ignore[assignment]
     results_dir: Path = None  # type: ignore[assignment]
+    # Real corpus only (PDFs): Docling cache, Nova cover metadata cache, per-document parse reports.
+    docling_dir: Path = None  # type: ignore[assignment]
+    cover_meta_path: Path = None  # type: ignore[assignment]
+    parse_report_dir: Path = None  # type: ignore[assignment]
 
     def __post_init__(self) -> None:
         _check(self.corpus in CORPORA, f"CORPUS must be one of {CORPORA}")
@@ -158,6 +162,9 @@ def corpus_paths(corpus: str, root: Path = ROOT) -> dict[str, Path]:
         "embed_log_path": logs / "embed_calls.jsonl",
         "answers_log_path": logs / "answers.jsonl",
         "results_dir": root / "results" / corpus,
+        "docling_dir": data / "docling",
+        "cover_meta_path": data / "cover_meta.json",
+        "parse_report_dir": data / "parse_report",
     }
 
 

@@ -1,10 +1,13 @@
-"""Step 1 of the pipeline: read docs/*.md into structured JSON (data/parsed/<stem>.json).
+"""Step 1 of the pipeline: read docs/<corpus>/ into structured JSON (data/<corpus>/parsed/<stem>.json).
 
-Keeps front matter, numbered sections (tables stay inside their section) and
-cross-references. Markdown only; S3 upload is added in step 5.
+Synthetic corpus: markdown SOPs. Keeps front matter, numbered sections (tables stay
+inside their section) and cross-references.
+Real corpus (CORPUS=real): PDF protocols listed in SOURCES.md, through pdf_parse.py
+(Docling, locally) plus one Nova call per cover page for doc number, version and date.
 
     python parse.py            # parse every document
-    python parse.py --changed  # skip documents whose content hash is unchanged
+    python parse.py --changed  # synthetic: skip documents whose content hash is unchanged
+    CORPUS=real python parse.py --score  # cover-metadata accuracy against data/real/doc_labels.json
 """
 
 from __future__ import annotations
@@ -188,13 +191,37 @@ def run(docs_dir: Path, out_dir: Path, changed_only: bool) -> tuple[int, int]:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--changed", action="store_true", help="skip documents whose content hash is unchanged")
+    parser.add_argument("--score", action="store_true", help="real corpus: score cover metadata against doc_labels.json")
     args = parser.parse_args()
     s = get_settings()
+    if s.corpus == "real":
+        main_real(s, args.score)
+        return
     try:
         written, skipped = run(s.docs_dir, s.parsed_dir, args.changed)
     except ParseError as e:
         sys.exit(f"parse error: {e}")
     print(f"parsed {written} documents, skipped {skipped} unchanged -> {s.parsed_dir}")
+
+
+def main_real(s: Any, score: bool) -> None:
+    import pdf_parse
+
+    if score:
+        cache = json.loads(s.cover_meta_path.read_text()) if s.cover_meta_path.exists() else {}
+        acc, misses = pdf_parse.score_covers(cache, json.loads(s.doc_labels_path.read_text())["documents"])
+        print("| field | accuracy |\n| --- | --- |")
+        for field_name, a in acc.items():
+            print(f"| {field_name} | {a:.0%} |")
+        if misses:
+            print("\nmisses:\n  " + "\n  ".join(misses))
+        return
+    # Re-parsing is cheap (Docling and Nova results are cached), so every run parses everything.
+    try:
+        docs = pdf_parse.run_corpus(s)
+    except ParseError as e:
+        sys.exit(f"parse error: {e}")
+    print(f"parsed {len(docs)} documents -> {s.parsed_dir} (reports in {s.parse_report_dir})")
 
 
 if __name__ == "__main__":

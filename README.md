@@ -135,6 +135,8 @@ python graph_rag.py "Which documents reference SOP-1042?"
 python eval.py                      # compares all three modes
 
 CORPUS=real python parse.py         # any step, on the real-protocol corpus instead (default: synthetic)
+python fetch_real.py                # download the real-corpus PDFs listed in SOURCES.md and check their hashes
+CORPUS=real python parse.py --score # cover-metadata accuracy (doc number, version, date) against hand labels
 ```
 
 ## 7. Evaluation
