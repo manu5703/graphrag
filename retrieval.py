@@ -440,6 +440,12 @@ _REAL_WORDING = {
     "You answer questions about manufacturing SOPs": "You answer questions about clinical trial protocols",
     'a different site, product generation or piece of equipment': "a different trial or protocol version",
     '(for example "LOD every 30 min, 10 g, at the granulator outlet")': '(for example "Week 4: HbA1c, fasting glucose, vital signs")',
+    # On the first real eval, graph mode set found = true and then explained that the value was
+    # missing ("not specified in the excerpts"), three unanswerable questions out of five.
+    "set found to false and leave citations empty.":
+        "set found to false and leave citations empty. This includes a question about a specific value, dose, "
+        "limit or schedule that the excerpts never give: do not write an answer that explains what the excerpts "
+        "lack or describes related text instead.",
 }
 
 
@@ -504,7 +510,8 @@ def generate_answer(client: Any, settings: Settings, question: str, hits: list[C
     raw = [c for c in data.get("citations", []) if isinstance(c, str)]
     # The schema enum should prevent unknown IDs; drop any the model sends anyway and record them.
     cited = list(dict.fromkeys(c for c in raw if c in known))
-    found = bool(data.get("found"))
+    # An answer that cites nothing is not grounded in the excerpts: treat it as not found.
+    found = bool(data.get("found")) and bool(cited)
     usage = {k: record.get(k) for k in ("model", "input_tokens", "output_tokens", "latency_ms")}
     return {
         "found": found,

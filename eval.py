@@ -149,9 +149,9 @@ def percentile(values: list[float], p: float) -> float:
 
 
 def turn_cost(turn: dict[str, Any]) -> dict[str, int]:
-    """Nova calls and tokens of one turn: answer, scope check and agent."""
+    """Nova calls and tokens of one turn: answer, scope check, trial check and agent."""
     calls = tokens_in = tokens_out = 0
-    for usage in (turn.get("usage"), turn.get("scope_usage")):
+    for usage in (turn.get("usage"), turn.get("scope_usage"), turn.get("trial_check_usage")):
         if usage:
             calls += 1
             tokens_in += usage.get("input_tokens") or 0

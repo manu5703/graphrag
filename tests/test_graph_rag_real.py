@@ -29,10 +29,12 @@ def resolve(c, reply=None):
     return gr.resolve_scope(FakeGraph(DOCS), c, reply, gr.REAL)
 
 
-def test_two_trials_for_one_indication_ask_which_trial():
+def test_two_trials_for_one_indication_leave_the_trial_open():
+    # run() asks only if the trials' top sections disagree; until then both are in scope.
     res = resolve(check(DRY_EYE))
-    assert res.action == "ask"
-    assert res.ask == {"trial": ["AUR-VOS-2017-01", "AUR-VOS-2019-01"]}
+    assert (res.action, res.ask) == ("search", {})
+    assert res.open == {"trial": ["AUR-VOS-2017-01", "AUR-VOS-2019-01"]}
+    assert res.doc_numbers == ["AUR-VOS-2017-01", "AUR-VOS-2019-01"]
 
 
 def test_trial_reply_narrows_the_search_to_that_protocol():
@@ -40,8 +42,8 @@ def test_trial_reply_narrows_the_search_to_that_protocol():
     assert (res.action, res.doc_numbers, res.from_reply) == ("search", ["AUR-VOS-2019-01"], {"trial": "AUR-VOS-2019-01"})
 
 
-def test_unknown_trial_reply_asks_again():
-    assert resolve(check(HEP_C), {"trial": "AUR-VOS-2019-01"}).action == "ask"
+def test_unknown_trial_reply_leaves_the_trial_open():
+    assert resolve(check(HEP_C), {"trial": "AUR-VOS-2019-01"}).open == {"trial": ["GS-US-342-1522", "GS-US-342-2097"]}
 
 
 def test_one_trial_per_indication_never_asks():
@@ -165,3 +167,88 @@ def test_topic_is_asked_only_for_the_real_corpus():
     c = gr.ScopeCheck.from_reply({"history": True, "topic": "  inclusion criteria "}, TAXONOMY, "q", T2D, KNOWN)
     assert c.topic == "inclusion criteria"
     assert gr.ScopeCheck.from_reply({"history": True, "topic": 3}, TAXONOMY, "q", T2D, KNOWN).topic is None
+
+
+# ---------- the run flow: ask only when the trials disagree ----------
+
+from dataclasses import replace  # noqa: E402
+
+from retrieval import NOT_FOUND, LocalVectorStore  # noqa: E402
+from tests.test_graph_rag import FakeClient, FakeEmbedder  # noqa: E402
+
+HEP_CHUNKS = [
+    ("GS-US-342-1522@1#5.2.3", "Store SOF/VEL tablets at 25 °C. Screening within 28 days."),
+    ("GS-US-342-2097@1#5.2.3", "Store SOF/VEL tablets at 25 °C. Screening within 28 days, 42 days for liver biopsy."),
+]
+
+
+def hep_meta(cid):
+    doc_id, section = cid.split("#")
+    number, version = doc_id.split("@")
+    return {"chunk_id": cid, "doc_id": doc_id, "doc_number": number, "version": version, "status": "effective",
+            "sites": [], "products": ["Sofosbuvir/velpatasvir"], "process_node": HEP_C, "equipment": [],
+            "section": section, "heading_path": f"{number} v{version} Hepatitis C study > {section}"}
+
+
+@pytest.fixture
+def hep(tmp_path):
+    store = LocalVectorStore(tmp_path / "vs.json")
+    store.put([{"key": c, "data": {"float32": [1.0, 0.0]}, "metadata": {**hep_meta(c), "text": t}} for c, t in HEP_CHUNKS])
+    bm25 = BM25Index([c for c, _ in HEP_CHUNKS], [tokenize(t) for _, t in HEP_CHUNKS], [t for _, t in HEP_CHUNKS],
+                     [hep_meta(c) for c, _ in HEP_CHUNKS])
+    retriever = Retriever(store=store, embedder=FakeEmbedder(), bm25=bm25, top_k=2, candidates=4)
+    settings = replace(REAL, llm_log_path=tmp_path / "llm.jsonl", answers_log_path=tmp_path / "answers.jsonl")
+    return retriever, settings
+
+
+def run_real(hep, client, question="At what temperature are SOF/VEL tablets stored?", reply=None, runner=None):
+    retriever, settings = hep
+    runner = runner or (lambda b, m, p: {"model_calls": 1, "input_tokens": 10, "output_tokens": 1})
+    return gr.run(question, reply=reply, retriever=retriever, graph=FakeGraph(DOCS), client=client, settings=settings,
+                  taxonomy=TAXONOMY, agent_runner=runner)
+
+
+SCOPE = {"product": "none", "history": False, "topic": "storage temperature"}
+
+
+def test_trials_that_agree_are_answered_without_asking(hep):
+    client = FakeClient([SCOPE, {"same_answer": True},
+                         {"found": True, "answer": "At 25 °C.", "citations": ["GS-US-342-1522@1#5.2.3"]}])
+    result = run_real(hep, client)
+    assert result["status"] == "answer" and result["answer"] == "At 25 °C."
+    assert result["trial_check"]["same_answer"] is True and result["trial_check_usage"]["input_tokens"] == 700
+    compared = client.requests[1]["messages"][0]["content"][0]["text"]
+    assert "Trial GS-US-342-1522:" in compared and "Trial GS-US-342-2097:" in compared
+
+
+def test_trials_that_differ_ask_which_trial(hep):
+    client = FakeClient([SCOPE, {"same_answer": False}])
+    result = run_real(hep, client, "How long is the screening window?")
+    assert result["status"] == "clarify" and result["options"] == {"trial": ["GS-US-342-1522", "GS-US-342-2097"]}
+    assert "GS-US-342-1522: Hepatitis C study" in result["clarification"]
+    assert len(client.requests) == 2  # scope check and trial check: no search answer yet
+
+
+def test_a_failed_trial_check_asks(hep):
+    client = FakeClient([SCOPE, ValueError("throttled")])
+    assert run_real(hep, client)["status"] == "clarify"
+
+
+def test_trial_reply_skips_the_check(hep):
+    client = FakeClient([SCOPE, {"found": True, "answer": "28 days, 42 for liver biopsy.", "citations": ["GS-US-342-2097@1#5.2.3"]}])
+    result = run_real(hep, client, "How long is the screening window?", reply={"trial": "GS-US-342-2097"})
+    assert result["status"] == "answer" and "trial_check" not in result
+    assert result["scope"]["doc_numbers"] == ["GS-US-342-2097"]
+
+
+def test_an_answer_that_cites_nothing_is_not_found(hep):
+    client = FakeClient([SCOPE, {"same_answer": True},
+                         {"found": True, "answer": "The MRI schedule is not specified in the excerpts.", "citations": []}])
+    result = run_real(hep, client, "What MRI schedule is used?")
+    assert result["answer"] == NOT_FOUND and result["citations"] == []
+
+
+def test_real_answer_prompt_forbids_explaining_a_missing_value():
+    from retrieval import ANSWER_SYSTEM, answer_system
+    assert "do not write an answer that explains what the excerpts lack" in answer_system("real")
+    assert "explains what the excerpts lack" not in ANSWER_SYSTEM

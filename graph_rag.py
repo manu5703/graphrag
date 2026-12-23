@@ -20,7 +20,8 @@ How one question is handled:
     CORPUS=real python graph_rag.py "How long is the screening window?" --trial GS-US-342-1522
 
 CORPUS=real has no sites and its product names don't separate trials (two voclosporin and two
-sofosbuvir/velpatasvir protocols), so there the one clarifying question is "which trial?".
+sofosbuvir/velpatasvir protocols), so there the one clarifying question is "which trial?". It is
+asked only if one structured call, over each trial's top sections, finds their answers differ.
 """
 
 from __future__ import annotations
@@ -45,6 +46,7 @@ from retrieval import (
     Retriever,
     answer_question,
     docs_in_scope,
+    format_excerpts,
     make_retriever,
     matches,
     print_result,
@@ -275,8 +277,8 @@ def resolve_scope(graph: Any, check: ScopeCheck, reply: dict[str, str] | None = 
             res.from_reply[TRIAL] = reply[TRIAL]
             scoped = {d: refs for d, refs in scoped.items() if split_doc_id(d)[0] == reply[TRIAL]}
         elif len(trials) > 1:
-            res.action, res.ask = "ask", {TRIAL: trials}
-            return res
+            # Left open: run() asks only if the trials' top sections give different answers.
+            res.open = {TRIAL: trials}
     if not scoped and prof.ask_trial:
         trials = sorted({split_doc_id(d)[0] for d in all_docs})
         res.action = "not_found"
@@ -291,6 +293,47 @@ def resolve_scope(graph: Any, check: ScopeCheck, reply: dict[str, str] | None = 
     numbers = {split_doc_id(d)[0] for d in scoped} | {split_doc_id(r)[0] for refs in scoped.values() for r in refs}
     res.doc_numbers = sorted(numbers)
     return res
+
+
+TRIAL_CHECK_SYSTEM = """You compare excerpts from several clinical trial protocols and decide whether the answer to a question depends on which trial is meant.
+
+Rules:
+- same_answer: true only if the excerpts of every trial give the same answer: the same values, doses, limits, times and rules.
+- Compare conditions and exceptions too: "28 days, extendable to 42 with sponsor approval" and "28 days, extendable to 42 for a liver biopsy" are different answers.
+- false if any trial gives a different value, a different rule or an extra condition, or if one trial's excerpts answer the question and another's do not.
+- When unsure, answer false."""
+
+TRIAL_CHECK_SCHEMA = {
+    "type": "object",
+    "properties": {"same_answer": {"type": "boolean"}},
+    "required": ["same_answer"],
+    "additionalProperties": False,
+}
+TRIAL_CHECK_HITS = 4  # 2 missed the 2097 screening-extension rule (it is in 6.2.1~0)
+
+
+def trials_agree(client: Any, settings: Settings, retriever: Retriever, question: str, trials: list[str],
+                 history: bool) -> tuple[bool, dict[str, Any], dict[str, list[str]]]:
+    """Search each trial on its own, then one structured call: do their top sections give the same answer?
+
+    Asking whenever an indication has two trials was wrong for questions both protocols answer
+    the same way (SOF/VEL storage temperature, the Schirmer range in both voclosporin trials).
+    Any failure counts as "different", so the question is asked.
+    """
+    per_trial = {t: retriever.hybrid_search(question, {"$and": [scope_filter(history=history), {"doc_number": {"$eq": t}}]})
+                 [:TRIAL_CHECK_HITS] for t in trials}
+    seen = {t: [c.chunk_id for c in hits] for t, hits in per_trial.items()}
+    if not all(per_trial.values()):
+        return False, {}, seen
+    user = f"Question: {question}\n\n" + "\n\n".join(f"Trial {t}:\n{format_excerpts(hits)}" for t, hits in per_trial.items())
+    try:
+        data, record = structured_call_with_usage(
+            client, model=settings.llm_model_id, system=TRIAL_CHECK_SYSTEM, user=user, schema=TRIAL_CHECK_SCHEMA,
+            max_tokens=64, purpose="trial_check:graph", log_path=settings.llm_log_path, tool_name="record_comparison",
+            tool_description="Record whether every trial gives the same answer to the question.")
+    except LLMError:
+        return False, {}, seen
+    return data.get("same_answer") is True, record, seen
 
 
 def split_by(text: str, open_dims: dict[str, list[str]]) -> dict[str, list[str]]:
@@ -751,6 +794,15 @@ def run(question: str, *, reply: dict[str, str] | None = None, retriever: Retrie
     if res.action == "not_found":
         return _early_result(question, "answer", started, settings, scope=_scope_log(check, res, None),
                              found=False, answer=NOT_FOUND, note=res.note, **extra)
+    if TRIAL in res.open:
+        same, trial_record, seen = trials_agree(client, settings, retriever, question, res.open[TRIAL], check.history)
+        extra.update(trial_check={"same_answer": same, "chunk_ids": seen},
+                     **({"trial_check_usage": _usage(trial_record)} if trial_record else {}))
+        if not same:
+            ask = {TRIAL: res.open[TRIAL]}
+            return _early_result(question, "clarify", started, settings, scope=_scope_log(check, res, None),
+                                 clarification=clarification_text(ask, trial_titles(retriever)), options=ask, **extra)
+        res.open = {}  # every trial says the same: search them all and answer once
 
     flt = search_filter(res, check.history)
     box = Toolbox(retriever, graph, flt, check.history, hops=settings.expand_hops,
