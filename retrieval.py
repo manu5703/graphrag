@@ -434,6 +434,25 @@ Rules:
 - Be complete but concise: no introduction, no repeating the question, a few sentences or a short list."""
 
 
+# The real corpus: the same rules, with its domain named and its scope dimensions (a trial and a
+# protocol version, not a site or product generation). Built from ANSWER_SYSTEM so the rules can't drift.
+_REAL_WORDING = {
+    "You answer questions about manufacturing SOPs": "You answer questions about clinical trial protocols",
+    'a different site, product generation or piece of equipment': "a different trial or protocol version",
+    '(for example "LOD every 30 min, 10 g, at the granulator outlet")': '(for example "Week 4: HbA1c, fasting glucose, vital signs")',
+}
+
+
+def answer_system(corpus: str) -> str:
+    if corpus == "synthetic":
+        return ANSWER_SYSTEM
+    text = ANSWER_SYSTEM
+    for old, new in _REAL_WORDING.items():
+        assert old in text, old  # ANSWER_SYSTEM changed: update _REAL_WORDING too
+        text = text.replace(old, new)
+    return text
+
+
 def answer_schema(chunk_ids: list[str]) -> dict[str, Any]:
     # The enum means the model can only cite chunks it was actually given.
     return {
@@ -472,7 +491,7 @@ def generate_answer(client: Any, settings: Settings, question: str, hits: list[C
     data, record = structured_call_with_usage(
         client,
         model=settings.llm_model_id,
-        system=ANSWER_SYSTEM,
+        system=answer_system(settings.corpus),
         user=f"Question: {question}\n\nExcerpts:\n{format_excerpts(hits)}",
         schema=answer_schema([c.chunk_id for c in hits]),
         max_tokens=settings.llm_max_tokens,

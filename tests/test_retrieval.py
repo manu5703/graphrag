@@ -78,3 +78,12 @@ def test_s3vectors_store_batches_and_query_shape():
     kw = fake.calls[-1][1]
     assert kw["vectorBucketName"] == "bucket" and kw["topK"] == 3 and kw["filter"] == {"status": "effective"}
     assert hits == [{"key": "a", "distance": 0.1, "metadata": {"status": "effective"}}]
+
+
+def test_answer_prompt_per_corpus():
+    from retrieval import ANSWER_SYSTEM, answer_system
+
+    assert answer_system("synthetic") == ANSWER_SYSTEM  # unchanged for the synthetic eval
+    real = answer_system("real")
+    assert real.startswith("You answer questions about clinical trial protocols")
+    assert "different trial or protocol version" in real and "SOP" not in real and "granulator" not in real
