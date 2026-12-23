@@ -63,6 +63,9 @@ class Neo4jClient:
 
 
 def make_graph_client(settings: Settings) -> GraphClient:
+    # Until nodes carry a corpus, sync() would delete the synthetic graph when loading another corpus.
+    if settings.corpus != "synthetic":
+        raise GraphError(f"CORPUS={settings.corpus}: the graph is not corpus-aware yet, so only CORPUS=synthetic may use it")
     if settings.graph_backend == "neptune":
         raise GraphError("Neptune backend is step 10 (and blocked on this account's Free Plan)")
     if not settings.neo4j_password:

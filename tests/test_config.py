@@ -1,8 +1,9 @@
+from dataclasses import fields, replace
 from pathlib import Path
 
 import pytest
 
-from config import DEFAULTS, load_settings, parse_env_file
+from config import DEFAULTS, ROOT, corpus_paths, load_settings, parse_env_file
 
 
 def write(tmp_path: Path, text: str) -> Path:
@@ -44,3 +45,47 @@ def test_settings_are_frozen(tmp_path):
     s = load_settings(env_file=tmp_path / "none", environ={})
     with pytest.raises(Exception):
         s.region = "eu-west-1"  # type: ignore[misc]
+
+
+def test_default_corpus_is_synthetic_with_its_own_paths(tmp_path):
+    s = load_settings(env_file=tmp_path / "none", environ={})
+    assert s.corpus == "synthetic"
+    assert s.docs_dir == ROOT / "docs" / "synthetic"
+    assert s.taxonomy_path == ROOT / "data" / "synthetic" / "taxonomy.json"
+    assert s.questions_path == ROOT / "eval" / "synthetic_questions.jsonl"
+    assert s.results_dir == ROOT / "results" / "synthetic"
+    assert s.llm_log_path == ROOT / "logs" / "synthetic" / "llm_calls.jsonl"
+    assert s.vector_index == "sop-chunks"
+
+
+def test_corpora_share_no_paths(tmp_path):
+    syn = load_settings(env_file=tmp_path / "none", environ={})
+    real = load_settings(env_file=tmp_path / "none", environ={"CORPUS": "real"})
+    assert real.docs_dir == ROOT / "docs" / "real" and real.bm25_path == ROOT / "data" / "real" / "bm25.pkl"
+    assert real.questions_path == ROOT / "eval" / "real_questions.jsonl"
+    assert real.vector_index == "protocol-chunks"
+    for name in corpus_paths("synthetic"):
+        assert getattr(syn, name) != getattr(real, name), name
+
+
+def test_every_path_field_is_derived_from_the_corpus(tmp_path):
+    s = load_settings(env_file=tmp_path / "none", environ={"CORPUS": "real"})
+    path_fields = {f.name for f in fields(s) if f.type == "Path"}
+    assert path_fields == set(corpus_paths("real"))
+    assert all(getattr(s, f) is not None for f in path_fields)
+
+
+def test_explicit_vector_index_wins(tmp_path):
+    s = load_settings(env_file=tmp_path / "none", environ={"CORPUS": "real", "VECTOR_INDEX": "custom"})
+    assert s.vector_index == "custom"
+
+
+def test_unknown_corpus_raises(tmp_path):
+    with pytest.raises(ValueError, match="CORPUS"):
+        load_settings(env_file=tmp_path / "none", environ={"CORPUS": "both"})
+
+
+def test_replace_keeps_overridden_path(tmp_path):
+    s = load_settings(env_file=tmp_path / "none", environ={})
+    r = replace(s, results_dir=tmp_path / "results")
+    assert r.results_dir == tmp_path / "results" and r.docs_dir == s.docs_dir

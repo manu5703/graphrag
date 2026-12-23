@@ -30,7 +30,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable
 
-from config import Settings, get_settings
+from config import ROOT, Settings, get_settings
 from retrieval import NOT_FOUND, BM25Index
 
 MODES = ("vector", "filtered", "filtered_full", "graph")
@@ -370,8 +370,9 @@ def file_hash(*paths: Path) -> str:
 
 
 def run_info(settings: Settings, run_dir: Path) -> str:
-    root = settings.docs_dir.parent
+    root = ROOT
     return "\n".join([
+        f"- Corpus: `{settings.corpus}`",
         f"- Run: `{run_dir.relative_to(root) if run_dir.is_relative_to(root) else run_dir}`",
         f"- LLM: `{settings.llm_model_id}` (temperature 0); embeddings: `{settings.embed_model_id}` ({settings.embed_dim} dims)",
         f"- Retrieval: top_k {settings.top_k}, candidates {settings.candidates}, RRF k {settings.rrf_k}, "
