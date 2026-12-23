@@ -137,6 +137,8 @@ python eval.py                      # compares all three modes
 CORPUS=real python parse.py         # any step, on the real-protocol corpus instead (default: synthetic)
 python fetch_real.py                # download the real-corpus PDFs listed in SOURCES.md and check their hashes
 CORPUS=real python parse.py --score # cover-metadata accuracy (doc number, version, date) against hand labels
+CORPUS=real python graph_rag.py "How long is the screening window?"   # asks which trial (two Gilead protocols)
+CORPUS=real python graph_rag.py "How long is the screening window?" --trial GS-US-342-1522
 ```
 
 ## 7. Evaluation
