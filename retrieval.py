@@ -459,6 +459,72 @@ def answer_system(corpus: str) -> str:
     return text
 
 
+# ---------- requirement words: the excerpt's, not the model's ----------
+
+# Longest first, so "must not" is found before "must".
+MODALS = ("must not", "should not", "may not", "will not", "must", "should", "may", "will")
+MODAL_RE = re.compile(r"\b(" + "|".join(m.replace(" ", r"\s+") for m in MODALS) + r")\b", re.I)
+# Skipped to find the verb a requirement word governs: "should be permanently discontinued" -> "discontinued".
+_AUX = frozenset("be been have also only immediately always never then first still permanently".split())
+_STOP = frozenset("the a an of to in on at for and or by with from as is are be been that this which who any if "
+                  "than then their they it its all during must should may will not".split())
+MIN_OVERLAP = 0.6
+
+
+def _words(text: str) -> set[str]:
+    return {w for w in re.findall(r"[a-z0-9]+", text.lower()) if len(w) > 1 and w not in _STOP}
+
+
+def _sentences(text: str) -> list[str]:
+    return [p for p in re.split(r"(?<=[.;:!?])\s+|\n+", text) if p.strip()]
+
+
+def _modals(sentence: str) -> list[tuple[re.Match[str], str, str]]:
+    """(match, requirement word, the verb it governs): "should be discontinued" -> ("should", "discontinued")."""
+    out = []
+    for m in MODAL_RE.finditer(sentence):
+        following = re.findall(r"[a-z]+", sentence[m.end():].lower())[:4]
+        verb = next((w for w in following if w not in _AUX), None)
+        if verb:  # "will be recommended to undergo" governs "recommended", not "undergo"
+            out.append((m, re.sub(r"\s+", " ", m.group(1).lower()), verb))
+    return out
+
+
+def align_requirement_words(answer: str, sources: list[str]) -> tuple[str, list[dict[str, str]]]:
+    """Give each requirement word in the answer the word the cited excerpt uses for the same rule.
+
+    The prompt asks for the excerpt's word, but on the real eval every mode wrote "must" where the
+    protocol says "should be discontinued", and a prompt rule did not change that. A word is replaced
+    only if one cited sentence shares at least 60% of the answer sentence's content words and uses a
+    different requirement word for the same verb ("must be stored" vs "should be stored"). Anything
+    less certain is left alone: "may have" is not matched to "will be enrolled" in the same sentence.
+    """
+    cited = [(sent, _words(sent), _modals(sent)) for src in sources for sent in _sentences(src)]
+    cited = [c for c in cited if c[2]]
+    fixes: list[dict[str, str]] = []
+    fixed = answer
+    for sent in _sentences(answer) if cited else []:
+        words = _words(sent)
+        if not words:
+            continue
+        new_sent = sent
+        for m, said, verb in reversed(_modals(sent)):  # right to left keeps earlier offsets valid
+            matches = [c for c in cited if len(words & c[1]) / len(words) >= MIN_OVERLAP
+                       and any(v == verb for _, _, v in c[2])]
+            if not matches:
+                continue
+            best = max(matches, key=lambda c: len(words & c[1]))
+            source_word = next(w for _, w, v in best[2] if v == verb)
+            if source_word == said:
+                continue
+            word = source_word if m.group(1)[0].islower() else source_word.capitalize()
+            new_sent = new_sent[:m.start(1)] + word + new_sent[m.end(1):]
+            fixes.append({"from": said, "to": source_word, "verb": verb, "sentence": best[0][:200]})
+        if new_sent != sent:
+            fixed = fixed.replace(sent, new_sent, 1)
+    return fixed, fixes
+
+
 def answer_schema(chunk_ids: list[str]) -> dict[str, Any]:
     # The enum means the model can only cite chunks it was actually given.
     return {
@@ -513,9 +579,13 @@ def generate_answer(client: Any, settings: Settings, question: str, hits: list[C
     # An answer that cites nothing is not grounded in the excerpts: treat it as not found.
     found = bool(data.get("found")) and bool(cited)
     usage = {k: record.get(k) for k in ("model", "input_tokens", "output_tokens", "latency_ms")}
+    answer, fixes = str(data.get("answer", "")).strip(), []
+    if found:
+        answer, fixes = align_requirement_words(answer, [known[c].text for c in cited])
     return {
         "found": found,
-        "answer": str(data.get("answer", "")).strip() if found else NOT_FOUND,
+        "answer": answer if found else NOT_FOUND,
+        **({"requirement_word_fixes": fixes} if fixes else {}),
         "citations": [citation(known[c]) for c in cited] if found else [],
         "dropped_citations": [c for c in raw if c not in known],
         "usage": usage,
