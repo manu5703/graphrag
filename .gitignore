@@ -5,11 +5,17 @@ __pycache__/
 .DS_Store
 logs/
 results/
-data/bm25.pkl
-data/parsed/
-data/registry.json
-data/chunks.jsonl
-data/embeddings.jsonl
-data/index_state.json
-data/vector_store.json
-data/graph_export.json
+data/*/bm25.pkl
+data/*/parsed/
+data/*/registry.json
+data/*/chunks.jsonl
+data/*/embeddings.jsonl
+data/*/index_state.json
+data/*/vector_store.json
+data/*/graph_export.json
+data/*/docling/
+data/*/cover_meta.json
+data/*/parse_report/
+
+# Real-corpus PDFs: public, but sponsor-copyrighted; URLs and hashes are in SOURCES.md
+docs/real/*.pdf

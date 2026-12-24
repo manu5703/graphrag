@@ -2,14 +2,14 @@
 
 Turns versioned, site-specific SOPs into a curated knowledge graph plus a search index, then compares three ways of answering questions about them: plain vector RAG, metadata-filtered hybrid RAG, and guided GraphRAG that clarifies scope before it retrieves.
 
-Inspired by Novo Nordisk's published design ([AWS ML Blog](https://aws.amazon.com/blogs/machine-learning/novo-nordisk-modernizes-manufacturing-process-documents-with-amazon-bedrock-agentcore/)). All documents in this repo are fictional and synthetic.
+Inspired by Novo Nordisk's published design ([AWS ML Blog](https://aws.amazon.com/blogs/machine-learning/novo-nordisk-modernizes-manufacturing-process-documents-with-amazon-bedrock-agentcore/)). There are two corpora: fictional synthetic SOPs (the default) and public ClinicalTrials.gov protocols, listed with their URLs in SOURCES.md. Pick one with `CORPUS=synthetic` or `CORPUS=real`.
 
 ```
-docs/*.md -> parse.py -> tag.py -> chunk.py -> index.py -> load_graph.py
+docs/<corpus>/ -> parse.py -> tag.py -> chunk.py -> index.py -> load_graph.py
                                                     |
           question -> vector_rag.py / filtered_rag.py / graph_rag.py -> answer + citations
                                                     |
-                                       eval.py -> results/*.md
+                                       eval.py -> results/<corpus>/*.md
 ```
 
 ## 1. Problem and requirements
@@ -45,7 +45,7 @@ A manufacturing engineer asks "Which samples are taken on the granulator?" The c
 | Reranker | Cross-encoder over fused candidates | Amazon Bedrock Rerank, Cohere Rerank 3.5 (or local `bge-reranker`) |
 | LLM | Scope check, clarifying question, answer | Amazon Bedrock, a small Claude or Nova model |
 | Agent | Tool calling and guided mode | Strands Agents SDK, run locally |
-| Observability | Traces, latency, token cost | Amazon CloudWatch Logs + local `logs/*.jsonl` |
+| Observability | Traces, latency, token cost | Amazon CloudWatch Logs + local `logs/<corpus>/*.jsonl` |
 
 ### Data model
 
@@ -87,21 +87,21 @@ A manufacturing engineer asks "Which samples are taken on the granulator?" The c
 
 | File | Purpose |
 | --- | --- |
-| `docs/` | Synthetic SOPs: 3 sites, 2 product generations, some with retired versions and cross-references. Front matter holds doc number, version, status |
-| `data/taxonomy.json` | The curated process tree and allowed entity values |
-| `eval/questions.jsonl` | 40 test questions with expected doc numbers, version and whether clarification is required |
+| `docs/synthetic/` | Synthetic SOPs: 3 sites, 2 product generations, some with retired versions and cross-references. Front matter holds doc number, version, status |
+| `data/synthetic/taxonomy.json` | The curated process tree and allowed entity values |
+| `eval/synthetic_questions.jsonl` | 40 test questions with expected doc numbers, version and whether clarification is required |
 | `config.py` | AWS region, model IDs, bucket and index names, graph backend (`neptune` or `neo4j`) |
 | `schema.py` | Allowed node labels, properties and relationships |
 | `parse.py` | Reads Markdown or PDF, keeps headings and tables, uploads to S3 |
 | `tag.py` | Validates front matter, asks the LLM to place each doc in the taxonomy (constrained to allowed values), writes DynamoDB registry |
 | `chunk.py` | Splits on numbered section headings, prepends `doc_number > section path`, attaches metadata |
-| `index.py` | Embeds chunks with Titan, writes S3 Vectors with filterable metadata, builds the BM25 index (`data/bm25.pkl`). Re-indexes only changed documents (content hash) |
+| `index.py` | Embeds chunks with Titan, writes S3 Vectors with filterable metadata, builds the BM25 index (`data/<corpus>/bm25.pkl`). Re-indexes only changed documents (content hash) |
 | `load_graph.py` | Loads documents, taxonomy and relationships into Neptune or Neo4j |
 | `retrieval.py` | Shared: vector search, BM25, RRF fusion, rerank, graph expansion |
 | `vector_rag.py` | Baseline: top-k similar chunks, no filters |
 | `filtered_rag.py` | Metadata filter (site, product, effective) + hybrid search + rerank |
 | `graph_rag.py` | Agent with guided mode: scope check, clarifying question, graph-scoped hybrid search, expansion along `REFERENCES`, rerank, cited answer |
-| `eval.py` | Runs all three modes on `eval/questions.jsonl`, writes `results/<date>.md` |
+| `eval.py` | Runs all three modes on `eval/<corpus>_questions.jsonl`, writes `results/<corpus>/<date>.md` |
 | `run_pipeline.py` | Runs parse, tag, chunk, index and load in one go |
 | `infra/` | Optional CDK or CloudFormation for the S3 bucket, DynamoDB table, Lambda trigger |
 
@@ -133,6 +133,12 @@ python graph_rag.py    "Which samples are taken on the granulator?"   # asks for
 
 python graph_rag.py "Which documents reference SOP-1042?"
 python eval.py                      # compares all three modes
+
+CORPUS=real python parse.py         # any step, on the real-protocol corpus instead (default: synthetic)
+python fetch_real.py                # download the real-corpus PDFs listed in SOURCES.md and check their hashes
+CORPUS=real python parse.py --score # cover-metadata accuracy (doc number, version, date) against hand labels
+CORPUS=real python graph_rag.py "How long is the screening window?"   # asks which trial (two Gilead protocols)
+CORPUS=real python graph_rag.py "How long is the screening window?" --trial GS-US-342-1522
 ```
 
 ## 7. Evaluation
@@ -150,14 +156,14 @@ python eval.py                      # compares all three modes
 | Refusal on unknowns | Says "not found" for the 5 unanswerable questions |
 | Latency p50 / p95, cost per answer | From logs |
 
-Results go into `results/` as a table, one row per mode. Change one thing at a time (chunking, filters, reranker, graph expansion) and re-run.
+Results go into `results/<corpus>/` as a table, one row per mode. Change one thing at a time (chunking, filters, reranker, graph expansion) and re-run.
 
 ## 8. Guardrails and observability
 
 - Answers use only `status = effective` documents; drafts and history only on explicit request.
 - Clarifying options are read from the graph; the model may not invent values.
-- Each answer logs question, scope, retrieved chunk IDs, doc versions, model, tokens and latency to `logs/answers.jsonl` and CloudWatch.
-- No real or personal data is ever placed in `docs/`.
+- Each answer logs question, scope, retrieved chunk IDs, doc versions, model, tokens and latency to `logs/<corpus>/answers.jsonl` and CloudWatch.
+- No personal data is ever placed in `docs/`. Real documents are public protocols listed in SOURCES.md.
 
 ## 9. Cost control
 

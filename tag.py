@@ -1,12 +1,14 @@
 """Step 2 of the pipeline: place each parsed document in the taxonomy and write the registry.
 
-Taggers (all return values from data/taxonomy.json only):
+Taggers (all return values from data/<corpus>/taxonomy.json only):
   llm   Bedrock model (Nova 2 Lite by default) with a JSON-schema output (the production path)
   rule  keyword matching on title and Scope (offline baseline)
-  gold  copies data/doc_labels.json (development only, to keep retrieval
+  gold  copies data/<corpus>/doc_labels.json (development only, to keep retrieval
         experiments free of tagging errors)
 
-data/registry.json stands in for the DynamoDB registry until step 5.
+data/<corpus>/registry.json stands in for the DynamoDB registry until step 5.
+For the real corpus the same fields mean: process_node = indication,
+product_generations = investigational product; sites and equipment stay empty.
 
     python tag.py --tagger rule
     python tag.py --tagger gold
@@ -59,7 +61,7 @@ def check_tags(tags: dict[str, Any], taxonomy: dict[str, Any]) -> dict[str, Any]
         values = tags[name]
         if not isinstance(values, list) or not set(values) <= set(allowed[name]):
             raise TaggingError(f"{name}: values outside the taxonomy: {values}")
-        if name != "equipment" and not values:
+        if name != "equipment" and not values and allowed[name]:  # an unused field (no values) stays empty
             raise TaggingError(f"{name}: at least one value required")
     if tags["process_node"] not in schema.leaf_process_ids(taxonomy):
         raise TaggingError(f"process_node {tags['process_node']!r} is not a leaf step")
@@ -106,6 +108,15 @@ class RuleTagger:
         }
 
 
+def find_label(labels: dict[str, Any], doc_number: str, version: str) -> dict[str, Any] | None:
+    """Synthetic labels are keyed "SOP-1042_v3"; real ones by PDF file name, with a doc_id field."""
+    key = f"{doc_number}_v{version}"
+    if key in labels:
+        return labels[key]
+    doc_id = schema.doc_id(doc_number, version)
+    return next((lab for lab in labels.values() if lab.get("doc_id") == doc_id), None)
+
+
 class GoldTagger:
     name = "gold"
 
@@ -113,15 +124,21 @@ class GoldTagger:
         self.labels = labels
 
     def tag(self, doc: ParsedDoc) -> dict[str, Any]:
-        stem = f"{doc.doc_number}_v{doc.version}"
-        if stem not in self.labels:
-            raise TaggingError(f"{stem}: not in doc_labels.json")
-        return {k: self.labels[stem][k] for k in TAG_FIELDS}
+        label = find_label(self.labels, doc.doc_number, doc.version)
+        if label is None:
+            raise TaggingError(f"{doc.doc_id}: not in doc_labels.json")
+        return {k: label[k] for k in TAG_FIELDS}
 
 
 SYSTEM_PROMPT = """You place manufacturing SOPs in a fixed taxonomy. Use only the allowed values.
 A site or product generation applies only when the SOP's scope covers it. One that the text names as out of scope, or as covered by a different SOP, does not apply.
 List equipment only when the procedure itself operates it. Choose the single lowest process step the SOP belongs to."""
+
+REAL_SYSTEM_PROMPT = """You place clinical trial protocols in a fixed taxonomy. Use only the allowed values.
+process_node is the indication the trial studies. product_generations lists the investigational product the
+trial tests; comparators, placebo, background therapy and rescue medication are not listed.
+The taxonomy has no sites and no equipment: return empty lists for those."""
+REAL_EXCERPT_CHARS = 6000  # title, synopsis and introduction are enough to place a protocol
 
 
 class LLMTagger:
@@ -145,12 +162,21 @@ class LLMTagger:
                     lines.append(f"- {node['id']}: {' > '.join(here)}")
 
         walk(self.taxonomy["process_tree"], [])
-        lines.append("Sites: " + ", ".join(self.taxonomy["sites"]))
+        lines.append("Sites: " + (", ".join(self.taxonomy["sites"]) or "(none)"))
         lines.append("Product generations: " + ", ".join(self.taxonomy["product_generations"]))
-        lines.append("Equipment: " + ", ".join(f"{e['id']} ({e['name']})" for e in self.taxonomy["equipment"]))
+        lines.append("Equipment: " + (", ".join(f"{e['id']} ({e['name']})" for e in self.taxonomy["equipment"]) or "(none)"))
         return "\n".join(lines)
 
+    @property
+    def system_prompt(self) -> str:
+        return REAL_SYSTEM_PROMPT if self.settings.corpus == "real" else SYSTEM_PROMPT
+
     def prompt(self, doc: ParsedDoc) -> str:
+        if self.settings.corpus == "real":
+            # Protocols have no Purpose/Scope sections; the synopsis (often the preamble) says what is studied.
+            body = "\n\n".join([doc.preamble] + [f"{s.number} {s.title}\n{s.body}" for s in doc.sections[:6]])
+            return (f"{self._taxonomy_text()}\n\nProtocol: {doc.doc_number} version {doc.version}: {doc.title}\n\n"
+                    f"{body[:REAL_EXCERPT_CHARS]}")
         return (
             f"{self._taxonomy_text()}\n\n"
             f"SOP: {doc.doc_number} v{doc.version}: {doc.title}\n\n"
@@ -164,7 +190,7 @@ class LLMTagger:
                 tags = structured_call(
                     self.client,
                     model=self.settings.llm_model_id,
-                    system=SYSTEM_PROMPT,
+                    system=self.system_prompt,
                     user=self.prompt(doc),
                     schema=self.output_schema,
                     max_tokens=self.settings.llm_max_tokens,
@@ -229,7 +255,10 @@ def score(registry: dict[str, Any], labels: dict[str, Any]) -> tuple[dict[str, f
     misses: list[str] = []
     entries = sorted(registry.values(), key=lambda e: e["doc_id"])
     for e in entries:
-        gold = labels[f"{e['doc_number']}_v{e['version']}"]
+        gold = find_label(labels, e["doc_number"], e["version"])
+        if gold is None:
+            misses.append(f"{e['doc_id']:<14} no gold label")
+            continue
         tags = e["tags"] or {}
         doc_ok = True
         for f in TAG_FIELDS:

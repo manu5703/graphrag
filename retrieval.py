@@ -434,6 +434,97 @@ Rules:
 - Be complete but concise: no introduction, no repeating the question, a few sentences or a short list."""
 
 
+# The real corpus: the same rules, with its domain named and its scope dimensions (a trial and a
+# protocol version, not a site or product generation). Built from ANSWER_SYSTEM so the rules can't drift.
+_REAL_WORDING = {
+    "You answer questions about manufacturing SOPs": "You answer questions about clinical trial protocols",
+    'a different site, product generation or piece of equipment': "a different trial or protocol version",
+    '(for example "LOD every 30 min, 10 g, at the granulator outlet")': '(for example "Week 4: HbA1c, fasting glucose, vital signs")',
+    # On the first real eval, graph mode set found = true and then explained that the value was
+    # missing ("not specified in the excerpts"), three unanswerable questions out of five.
+    "set found to false and leave citations empty.":
+        "set found to false and leave citations empty. This includes a question about a specific value, dose, "
+        "limit or schedule that the excerpts never give: do not write an answer that explains what the excerpts "
+        "lack or describes related text instead.",
+}
+
+
+def answer_system(corpus: str) -> str:
+    if corpus == "synthetic":
+        return ANSWER_SYSTEM
+    text = ANSWER_SYSTEM
+    for old, new in _REAL_WORDING.items():
+        assert old in text, old  # ANSWER_SYSTEM changed: update _REAL_WORDING too
+        text = text.replace(old, new)
+    return text
+
+
+# ---------- requirement words: the excerpt's, not the model's ----------
+
+# Longest first, so "must not" is found before "must".
+MODALS = ("must not", "should not", "may not", "will not", "must", "should", "may", "will")
+MODAL_RE = re.compile(r"\b(" + "|".join(m.replace(" ", r"\s+") for m in MODALS) + r")\b", re.I)
+# Skipped to find the verb a requirement word governs: "should be permanently discontinued" -> "discontinued".
+_AUX = frozenset("be been have also only immediately always never then first still permanently".split())
+_STOP = frozenset("the a an of to in on at for and or by with from as is are be been that this which who any if "
+                  "than then their they it its all during must should may will not".split())
+MIN_OVERLAP = 0.6
+
+
+def _words(text: str) -> set[str]:
+    return {w for w in re.findall(r"[a-z0-9]+", text.lower()) if len(w) > 1 and w not in _STOP}
+
+
+def _sentences(text: str) -> list[str]:
+    return [p for p in re.split(r"(?<=[.;:!?])\s+|\n+", text) if p.strip()]
+
+
+def _modals(sentence: str) -> list[tuple[re.Match[str], str, str]]:
+    """(match, requirement word, the verb it governs): "should be discontinued" -> ("should", "discontinued")."""
+    out = []
+    for m in MODAL_RE.finditer(sentence):
+        following = re.findall(r"[a-z]+", sentence[m.end():].lower())[:4]
+        verb = next((w for w in following if w not in _AUX), None)
+        if verb:  # "will be recommended to undergo" governs "recommended", not "undergo"
+            out.append((m, re.sub(r"\s+", " ", m.group(1).lower()), verb))
+    return out
+
+
+def align_requirement_words(answer: str, sources: list[str]) -> tuple[str, list[dict[str, str]]]:
+    """Give each requirement word in the answer the word the cited excerpt uses for the same rule.
+
+    The prompt asks for the excerpt's word, but on the real eval every mode wrote "must" where the
+    protocol says "should be discontinued", and a prompt rule did not change that. A word is replaced
+    only if one cited sentence shares at least 60% of the answer sentence's content words and uses a
+    different requirement word for the same verb ("must be stored" vs "should be stored"). Anything
+    less certain is left alone: "may have" is not matched to "will be enrolled" in the same sentence.
+    """
+    cited = [(sent, _words(sent), _modals(sent)) for src in sources for sent in _sentences(src)]
+    cited = [c for c in cited if c[2]]
+    fixes: list[dict[str, str]] = []
+    fixed = answer
+    for sent in _sentences(answer) if cited else []:
+        words = _words(sent)
+        if not words:
+            continue
+        new_sent = sent
+        for m, said, verb in reversed(_modals(sent)):  # right to left keeps earlier offsets valid
+            matches = [c for c in cited if len(words & c[1]) / len(words) >= MIN_OVERLAP
+                       and any(v == verb for _, _, v in c[2])]
+            if not matches:
+                continue
+            best = max(matches, key=lambda c: len(words & c[1]))
+            source_word = next(w for _, w, v in best[2] if v == verb)
+            if source_word == said:
+                continue
+            word = source_word if m.group(1)[0].islower() else source_word.capitalize()
+            new_sent = new_sent[:m.start(1)] + word + new_sent[m.end(1):]
+            fixes.append({"from": said, "to": source_word, "verb": verb, "sentence": best[0][:200]})
+        if new_sent != sent:
+            fixed = fixed.replace(sent, new_sent, 1)
+    return fixed, fixes
+
+
 def answer_schema(chunk_ids: list[str]) -> dict[str, Any]:
     # The enum means the model can only cite chunks it was actually given.
     return {
@@ -472,7 +563,7 @@ def generate_answer(client: Any, settings: Settings, question: str, hits: list[C
     data, record = structured_call_with_usage(
         client,
         model=settings.llm_model_id,
-        system=ANSWER_SYSTEM,
+        system=answer_system(settings.corpus),
         user=f"Question: {question}\n\nExcerpts:\n{format_excerpts(hits)}",
         schema=answer_schema([c.chunk_id for c in hits]),
         max_tokens=settings.llm_max_tokens,
@@ -485,11 +576,16 @@ def generate_answer(client: Any, settings: Settings, question: str, hits: list[C
     raw = [c for c in data.get("citations", []) if isinstance(c, str)]
     # The schema enum should prevent unknown IDs; drop any the model sends anyway and record them.
     cited = list(dict.fromkeys(c for c in raw if c in known))
-    found = bool(data.get("found"))
+    # An answer that cites nothing is not grounded in the excerpts: treat it as not found.
+    found = bool(data.get("found")) and bool(cited)
     usage = {k: record.get(k) for k in ("model", "input_tokens", "output_tokens", "latency_ms")}
+    answer, fixes = str(data.get("answer", "")).strip(), []
+    if found:
+        answer, fixes = align_requirement_words(answer, [known[c].text for c in cited])
     return {
         "found": found,
-        "answer": str(data.get("answer", "")).strip() if found else NOT_FOUND,
+        "answer": answer if found else NOT_FOUND,
+        **({"requirement_word_fixes": fixes} if fixes else {}),
         "citations": [citation(known[c]) for c in cited] if found else [],
         "dropped_citations": [c for c in raw if c not in known],
         "usage": usage,
@@ -551,38 +647,40 @@ def print_result(result: dict[str, Any]) -> None:
 
 # ---------- graph queries (shared by graph_rag.py and the eval) ----------
 # Plain openCypher with parameters, so the same text runs on Neo4j and Neptune.
+# Every labelled node pattern carries corpus: $corpus; load_graph.CorpusGraph supplies
+# the value and refuses queries without it, so a corpus never sees the other's nodes.
 
 # Effective documents at a process step, narrowed by whichever of site, product and
 # equipment are given (a NULL parameter means "any").
 _IN_SCOPE = """
-MATCH (d:Document {status: 'effective'})-[:BELONGS_TO]->(:ProcessNode {id: $node})
-WHERE ($site IS NULL OR (d)-[:APPLIES_TO_SITE]->(:Site {name: $site}))
-  AND ($product IS NULL OR (d)-[:APPLIES_TO_PRODUCT]->(:ProductGeneration {name: $product}))
-  AND ($equipment IS NULL OR (d)-[:USES_EQUIPMENT]->(:Equipment {id: $equipment}))
+MATCH (d:Document {corpus: $corpus, status: 'effective'})-[:BELONGS_TO]->(:ProcessNode {corpus: $corpus, id: $node})
+WHERE ($site IS NULL OR (d)-[:APPLIES_TO_SITE]->(:Site {corpus: $corpus, name: $site}))
+  AND ($product IS NULL OR (d)-[:APPLIES_TO_PRODUCT]->(:ProductGeneration {corpus: $corpus, name: $product}))
+  AND ($equipment IS NULL OR (d)-[:USES_EQUIPMENT]->(:Equipment {corpus: $corpus, id: $equipment}))
 """
 
 SCOPE_OPTIONS = _IN_SCOPE + """
-MATCH (d)-[:APPLIES_TO_SITE]->(s:Site), (d)-[:APPLIES_TO_PRODUCT]->(p:ProductGeneration)
+MATCH (d)-[:APPLIES_TO_SITE]->(s:Site {corpus: $corpus}), (d)-[:APPLIES_TO_PRODUCT]->(p:ProductGeneration {corpus: $corpus})
 RETURN collect(DISTINCT s.name) AS sites, collect(DISTINCT p.name) AS products
 """
 
 DOCS_IN_SCOPE = _IN_SCOPE + """
-OPTIONAL MATCH (d)-[:REFERENCES]->(r:Document {status: 'effective'})
+OPTIONAL MATCH (d)-[:REFERENCES]->(r:Document {corpus: $corpus, status: 'effective'})
 RETURN d.doc_id AS doc_id, collect(DISTINCT r.doc_id) AS refs ORDER BY doc_id
 """
 
 REFERENCED_BY = """
-MATCH (src:Document {status: 'effective'})-[:REFERENCES {ref_number: $number}]->(:Document)
+MATCH (src:Document {corpus: $corpus, status: 'effective'})-[:REFERENCES {ref_number: $number}]->(:Document {corpus: $corpus})
 RETURN DISTINCT src.doc_id AS doc_id ORDER BY doc_id
 """
 
 REFERS_TO = """
-MATCH (:Document {doc_id: $doc_id})-[r:REFERENCES]->(t:Document)
+MATCH (:Document {corpus: $corpus, doc_id: $doc_id})-[r:REFERENCES]->(t:Document {corpus: $corpus})
 RETURN r.ref_number AS ref_number, t.doc_id AS doc_id ORDER BY ref_number
 """
 
 SUPERSEDED_BY = """
-MATCH (new:Document)-[:SUPERSEDES]->(old:Document {doc_number: $number})
+MATCH (new:Document {corpus: $corpus})-[:SUPERSEDES]->(old:Document {corpus: $corpus, doc_number: $number})
 RETURN new.doc_id AS doc_id ORDER BY doc_id
 """
 

@@ -63,7 +63,11 @@ def test_doc_id_round_trip():
 
 def test_neo4j_constraints_cover_every_label():
     assert len(schema.NEO4J_CONSTRAINTS) == len(schema.NODE_PROPERTIES)
-    assert any("n.doc_id IS UNIQUE" in c for c in schema.NEO4J_CONSTRAINTS)
+    assert any("(n.corpus, n.doc_id) IS UNIQUE" in c for c in schema.NEO4J_CONSTRAINTS)
+    assert len(schema.NEO4J_LEGACY_CONSTRAINTS) == len(schema.NODE_KEYS)
+    # New and legacy names differ, so dropping the old ones never drops the new ones.
+    new_names = {c.split()[2] for c in schema.NEO4J_CONSTRAINTS}
+    assert new_names.isdisjoint({c.split()[2] for c in schema.NEO4J_LEGACY_CONSTRAINTS})
 
 
 def test_tag_schema_enums_match_taxonomy():

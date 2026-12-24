@@ -7,3 +7,5 @@ rank_bm25>=0.2.2
 neo4j>=5.28
 sentence-transformers>=6.3  # local reranker (pulls in torch)
 strands-agents>=1.70  # graph mode agent
+# Real corpus: PDF layout and tables, locally (downloads its models from Hugging Face on first use).
+docling>=2.159

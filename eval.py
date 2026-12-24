@@ -30,7 +30,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable
 
-from config import Settings, get_settings
+from config import ROOT, Settings, get_settings
 from retrieval import NOT_FOUND, BM25Index
 
 MODES = ("vector", "filtered", "filtered_full", "graph")
@@ -72,8 +72,8 @@ def make_runners(settings: Settings) -> dict[str, Callable[[dict[str, Any]], lis
         if full:
             scope.update({k: v for k, v in (q["clarification_reply"] or {}).items() if v})
         return [filtered_rag.run(q["question"], site=scope.get("site"), product=scope.get("product"),
-                                 history=q["category"] == "history", retriever=retriever, client=client,
-                                 settings=settings)]
+                                 trial=scope.get("trial"), history=q["category"] == "history",
+                                 retriever=retriever, client=client, settings=settings)]
 
     def graph(q: dict[str, Any]) -> list[dict[str, Any]]:
         deps = graph_ready()
@@ -114,9 +114,12 @@ def run_eval(questions: list[dict[str, Any]], modes: list[str], run_dir: Path,
 def normalize(text: str) -> str:
     """Spelling differences that don't change a fact: case, units, the multiplication sign, spacing."""
     t = text.lower().replace("×", "x").replace("\u2009", " ").replace("\u00a0", " ")
+    t = re.sub(r"(?<=\d)-(?=(?:mg|mm|g|ml|kg|days?|weeks?|months?)\b)", " ", t)  # "2-mg tablet" states "2 mg"
     t = re.sub(r"\b(minutes?|mins?)\b", "min", t)
     t = re.sub(r"\b(hours?|hrs?)\b", "h", t)
     t = re.sub(r"(?<=\d)\s*x\s*(?=\d)", " x ", t)
+    t = re.sub(r"\bversion\s+(?=\d)", "v", t)  # "version 3" and the chunk header's "v3" are one fact
+    t = re.sub(r"\b(one|two)-sided\b", lambda m: {"one": "1", "two": "2"}[m.group(1)] + "-sided", t)
     t = re.sub(r"\s+%", "%", t)
     return re.sub(r"\s+", " ", t).strip()
 
@@ -147,9 +150,9 @@ def percentile(values: list[float], p: float) -> float:
 
 
 def turn_cost(turn: dict[str, Any]) -> dict[str, int]:
-    """Nova calls and tokens of one turn: answer, scope check and agent."""
+    """Nova calls and tokens of one turn: answer, scope check, trial check and agent."""
     calls = tokens_in = tokens_out = 0
-    for usage in (turn.get("usage"), turn.get("scope_usage")):
+    for usage in (turn.get("usage"), turn.get("scope_usage"), turn.get("trial_check_usage")):
         if usage:
             calls += 1
             tokens_in += usage.get("input_tokens") or 0
@@ -163,6 +166,11 @@ def turn_cost(turn: dict[str, Any]) -> dict[str, int]:
 
 def dollars(tokens_in: int, tokens_out: int) -> float:
     return tokens_in * PRICE_PER_1M["input"] / 1e6 + tokens_out * PRICE_PER_1M["output"] / 1e6
+
+
+def section_id(chunk_id: str) -> str:
+    """doc@version#section of a chunk: the split strategy's "#5.2~1" is part of section 5.2."""
+    return chunk_id.split("~", 1)[0]
 
 
 def true_scope(q: dict[str, Any]) -> dict[str, str]:
@@ -196,7 +204,13 @@ def score_question(q: dict[str, Any], record: dict[str, Any], chunks: BM25Index)
         s["correct"] = gave_answer and not s["missing"]
         s["false_refusal"] = refused
     else:
-        s["missing"], s["correct"], s["false_refusal"] = [], refused, False
+        # "accept": an answer that explains why there is no answer (r37: the trial enrols adults only)
+        # also handles the question, if it states those facts and cites one of those sections.
+        alt = q.get("accept")
+        s["accepted"] = bool(alt) and gave_answer and not missing_facts(answer or "", alt["must_contain"]) and bool(
+            {f"{e['doc_number']}@{e['version']}#{e['section']}" for e in alt["expected"]}
+            & {section_id(c["chunk_id"]) for c in citations})
+        s["missing"], s["correct"], s["false_refusal"] = [], refused or s["accepted"], False
 
     # retrieval
     if q["answerable"]:
@@ -208,16 +222,18 @@ def score_question(q: dict[str, Any], record: dict[str, Any], chunks: BM25Index)
     scope = true_scope(q)
     if cited and scope:
         s["scope_ok"] = all((not scope.get("site") or scope["site"] in c.metadata["sites"])
-                            and (not scope.get("product") or scope["product"] in c.metadata["products"]) for c in cited)
+                            and (not scope.get("product") or scope["product"] in c.metadata["products"])
+                            and (not scope.get("trial") or scope["trial"] == c.metadata["doc_number"]) for c in cited)
     if cited:
-        allowed_old = expected_chunks if q["category"] == "history" else set()
-        s["version_ok"] = all(c.metadata["status"] == "effective" or c.chunk_id in allowed_old for c in cited)
+        # A history question asks about an old version: any section of that version may be cited.
+        allowed_old = {f"{e['doc_number']}@{e['version']}" for e in q["expected"]} if q["category"] == "history" else set()
+        s["version_ok"] = all(c.metadata["status"] == "effective" or c.metadata["doc_id"] in allowed_old for c in cited)
     s["forbidden"] = forbidden_hits(labels, q["forbidden"])
     if q["answerable"] and gave_answer:
         cited_text = "\n".join(c.text for c in cited)
-        s["citation_ok"] = bool(expected_chunks & {c.chunk_id for c in cited}) and not missing_facts(cited_text, q["must_contain"])
+        s["citation_ok"] = bool(expected_chunks & {section_id(c.chunk_id) for c in cited}) and not missing_facts(cited_text, q["must_contain"])
         # A cited chunk earns its place if it is an expected section or states one of the required facts.
-        useful = [c.chunk_id in expected_chunks or any(contains(c.text, f) for f in q["must_contain"]) for c in cited]
+        useful = [section_id(c.chunk_id) in expected_chunks or any(contains(c.text, f) for f in q["must_contain"]) for c in cited]
         s["citation_precision"] = sum(useful) / len(useful) if useful else 0.0
 
     # clarification
@@ -277,7 +293,7 @@ def summarize(scores: list[dict[str, Any]]) -> dict[str, Any]:
         "citation_ok": ratio(sum(s["citation_ok"] for s in given), len(given)),
         "citation_precision": round(statistics.mean(s["citation_precision"] for s in given), 3) if given else None,
         "modality_ok": ratio(sum(s["modality_ok"] for s in modal), len(modal)),
-        "refusal": ratio(sum(s["refused"] for s in unanswerable), len(unanswerable)),
+        "refusal": ratio(sum(s["refused"] or s["accepted"] for s in unanswerable), len(unanswerable)),
         "false_refusal": ratio(sum(s["false_refusal"] for s in answerable), len(answerable)),
         "latency_p50": round(percentile(lat, 50)),
         "latency_p95": round(percentile(lat, 95)),
@@ -303,7 +319,7 @@ def failure_reasons(s: dict[str, Any], q: dict[str, Any]) -> list[str]:
         out.append("said not found")
     elif q["answerable"] and s["missing"]:
         out.append(f"missing {s['missing']}")
-    if not q["answerable"] and not s["refused"]:
+    if not q["answerable"] and not s["refused"] and not s["accepted"]:
         out.append("asked instead of saying not found" if s["asked"] else "answered an unanswerable question")
     if s["forbidden"]:
         out.append(f"forbidden citation {s['forbidden']}")
@@ -370,8 +386,9 @@ def file_hash(*paths: Path) -> str:
 
 
 def run_info(settings: Settings, run_dir: Path) -> str:
-    root = settings.docs_dir.parent
+    root = ROOT
     return "\n".join([
+        f"- Corpus: `{settings.corpus}`",
         f"- Run: `{run_dir.relative_to(root) if run_dir.is_relative_to(root) else run_dir}`",
         f"- LLM: `{settings.llm_model_id}` (temperature 0); embeddings: `{settings.embed_model_id}` ({settings.embed_dim} dims)",
         f"- Retrieval: top_k {settings.top_k}, candidates {settings.candidates}, RRF k {settings.rrf_k}, "

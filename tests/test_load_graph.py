@@ -95,6 +95,6 @@ def test_apply_issues_grouped_parameterized_writes():
     desired = lg.build_desired(TAXONOMY, registry(entry("SOP-1@1")), set())
     fake = FakeGraph()
     lg.apply(fake, desired, lg.diff(desired, lg.Graph()))
-    assert any(q.startswith("UNWIND $rows AS row MERGE (n:Document {doc_id: row.key})") for q in fake.queries)
+    assert any(q.startswith("UNWIND $rows AS row MERGE (n:Document {corpus: $corpus, doc_id: row.key})") for q in fake.queries)
     assert any("MERGE (a)-[r:BELONGS_TO]->(b)" in q for q in fake.queries)
     assert all("$" in q for q in fake.queries)  # values always go in as parameters

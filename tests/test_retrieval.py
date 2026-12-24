@@ -78,3 +78,51 @@ def test_s3vectors_store_batches_and_query_shape():
     kw = fake.calls[-1][1]
     assert kw["vectorBucketName"] == "bucket" and kw["topK"] == 3 and kw["filter"] == {"status": "effective"}
     assert hits == [{"key": "a", "distance": 0.1, "metadata": {"status": "effective"}}]
+
+
+def test_answer_prompt_per_corpus():
+    from retrieval import ANSWER_SYSTEM, answer_system
+
+    assert answer_system("synthetic") == ANSWER_SYSTEM  # unchanged for the synthetic eval
+    real = answer_system("real")
+    assert real.startswith("You answer questions about clinical trial protocols")
+    assert "different trial or protocol version" in real and "SOP" not in real and "granulator" not in real
+
+
+# ---------- requirement words come from the cited excerpt ----------
+
+from retrieval import align_requirement_words  # noqa: E402
+
+PROTOCOL = ("A patient who scores a 3 for Item 12 on the QIDS-SR16 at any time during the study should be discontinued. "
+            "Patients will be permanently discontinued if they meet any criterion in Table 4.")
+
+
+def test_requirement_word_follows_the_cited_sentence():
+    fixed, fixes = align_requirement_words("A patient must be discontinued if they score a 3 for Item 12 on the QIDS-SR16.", [PROTOCOL])
+    assert fixed == "A patient should be discontinued if they score a 3 for Item 12 on the QIDS-SR16."
+    assert [(f["from"], f["to"], f["verb"]) for f in fixes] == [("must", "should", "discontinued")]
+
+
+def test_a_matching_word_is_left_alone():
+    answer = "SOP-1202 requires that LOD samples must be taken every 20 min."
+    assert align_requirement_words(answer, ["LOD samples must be taken every 20 min (3 x 10 g)."]) == (answer, [])
+
+
+def test_a_different_verb_in_the_same_sentence_is_not_a_match():
+    # "will" governs "enrolled", not "have": no change.
+    answer = "Approximately 20% of subjects may have cirrhosis."
+    source = "Approximately 120 subjects will be enrolled with up to approximately 20% of subjects having cirrhosis."
+    assert align_requirement_words(answer, [source]) == (answer, [])
+    answer = "A value of 35 pg/mL at Week 24 means the patient should immediately undergo endocrine assessment."
+    source = "Patients with a value of 35 pg/mL at Week 24 will be recommended to immediately undergo endocrine assessment."
+    assert align_requirement_words(answer, [source]) == (answer, [])
+
+
+def test_an_unrelated_sentence_is_not_a_match():
+    answer = "Tablets must be stored below 30 °C."
+    assert align_requirement_words(answer, ["Study visits should be stored in the eCRF within 5 days."]) == (answer, [])
+
+
+def test_negation_and_capitals_are_kept():
+    fixed, _ = align_requirement_words("Must not be used on broken skin.", ["The cream should not be used on broken skin."])
+    assert fixed == "Should not be used on broken skin."
