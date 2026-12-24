@@ -35,7 +35,7 @@ def e(ref):
 
 
 def q(category, question, expected, must, *, product=None, forbidden=(), modality=None, trial=None,
-      options=None, answerable=True, note=None):
+      options=None, answerable=True, note=None, accept=None):
     item = {
         "category": category, "question": question, "scope_given": {"product": product},
         "needs_clarification": options is not None, "clarify_on": ["trial"] if options else [],
@@ -46,6 +46,8 @@ def q(category, question, expected, must, *, product=None, forbidden=(), modalit
     }
     if note:
         item["note"] = note
+    if accept:  # unanswerable, but this explanation also handles it: (sections, facts)
+        item["accept"] = {"expected": [e(x) for x in accept[0]], "must_contain": accept[1]}
     return item
 
 
@@ -154,8 +156,8 @@ Q = [
     # ---------- unanswerable ----------
     q("unanswerable", "How is tumour response assessed with RECIST criteria?", [], [], answerable=False),
     q("unanswerable", "What baricitinib dose do adolescents aged 12 to 17 receive in the atopic dermatitis study?", [], [],
-      product="Baricitinib", answerable=False, forbidden=["I4V-MC-JAHG"],
-      note="Trap: the study enrolls adults only."),
+      product="Baricitinib", answerable=False, accept=(["I4V-MC-JAHG@4#5.1"], ["18 years"]),
+      note="The study enrolls adults only: \"not found\" and \"adults only (at least 18 years)\" are both correct."),
     q("unanswerable", "What insulin glargine titration algorithm is used in the dulaglutide study?", [], [],
       product="Dulaglutide", answerable=False, forbidden=["H9X-MC-GBGE"],
       note="Trap: insulin glargine appears only in the reference list."),
@@ -199,13 +201,17 @@ for item in Q:
     for fact in item["must_contain"]:
         if normalize(fact) not in normalize(joined):
             problems.append(f"{item['id']}: fact {fact!r} not in expected text")
+    if "accept" in item:
+        joined = "\n".join(text[f"{x['doc_number']}@{x['version']}#{x['section']}"] for x in item["accept"]["expected"])
+        problems += [f"{item['id']}: accepted fact {f!r} not in its section" for f in item["accept"]["must_contain"]
+                     if normalize(f) not in normalize(joined)]
     if item["category"] == "version":
         for x in item["expected"]:
             if status[f"{x['doc_number']}@{x['version']}"] != "effective":
                 problems.append(f"{item['id']}: expected version is not effective")
 
 order = ["id", "category", "question", "scope_given", "needs_clarification", "clarify_on", "valid_options",
-         "clarification_reply", "answerable", "expected", "must_contain", "modality", "forbidden", "note"]
+         "clarification_reply", "answerable", "expected", "must_contain", "modality", "forbidden", "accept", "note"]
 out = ROOT / "eval/real_questions.jsonl"
 out.write_text("".join(json.dumps({k: item[k] for k in order if k in item}, ensure_ascii=False) + "\n" for item in Q))
 print(f"{len(Q)} questions written to {out.relative_to(ROOT)}")

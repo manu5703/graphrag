@@ -317,3 +317,23 @@ def test_history_may_cite_any_section_of_the_old_version_it_asks_about():
     q2 = question("r21", "version", scope_given={"product": None}, modality=None, forbidden=[],
                   expected=[{"doc_number": "I4V-MC-JAHG", "version": "4", "section": "5.1"}], must_contain=[">10%"])
     assert not real_score(q2, t)["version_ok"]  # a non-history question may not cite the retired version
+
+
+def test_an_accepted_explanation_handles_an_unanswerable_question():
+    REAL_CHUNKS_R37 = BM25Index(["I4V-MC-JAHG@4#5.1"], [["adults"]], ["Patients are at least 18 years of age."],
+                                [meta("I4V-MC-JAHG@4#5.1", "effective", [], ["Baricitinib"])])
+    q = question("r37", "unanswerable", scope_given={"product": "Baricitinib"}, answerable=False, expected=[],
+                 must_contain=[], modality=None, forbidden=[],
+                 accept={"expected": [{"doc_number": "I4V-MC-JAHG", "version": "4", "section": "5.1"}],
+                         "must_contain": ["18 years"]})
+    def scored(answer, cited):
+        t = turn(answer, retrieved=cited)
+        t["citations"] = [{"chunk_id": c, "status": "effective", "label": "I4V-MC-JAHG v4 §5.1"} for c in cited]
+        return ev.score_question(q, {"id": "r37", "mode": "m", "turns": [t], "error": None}, REAL_CHUNKS_R37)
+    ok = scored("Adolescents are not included: patients must be at least 18 years of age.", ["I4V-MC-JAHG@4#5.1"])
+    assert ok["correct"] and ok["accepted"] and not ok["refused"]
+    assert scored(NOT_FOUND, [])["correct"]                                  # refusing is still right
+    assert not scored("Adolescents receive 2 mg.", ["I4V-MC-JAHG@4#5.1"])["correct"]  # facts missing
+    assert not scored("They must be at least 18 years of age.", [])["correct"]  # nothing cited
+    assert ev.summarize([ok])["refusal"] == ev.ratio(1, 1)  # counted as a handled unanswerable question
+    assert ev.failure_reasons(ok, q) == []

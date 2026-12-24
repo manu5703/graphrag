@@ -204,7 +204,13 @@ def score_question(q: dict[str, Any], record: dict[str, Any], chunks: BM25Index)
         s["correct"] = gave_answer and not s["missing"]
         s["false_refusal"] = refused
     else:
-        s["missing"], s["correct"], s["false_refusal"] = [], refused, False
+        # "accept": an answer that explains why there is no answer (r37: the trial enrols adults only)
+        # also handles the question, if it states those facts and cites one of those sections.
+        alt = q.get("accept")
+        s["accepted"] = bool(alt) and gave_answer and not missing_facts(answer or "", alt["must_contain"]) and bool(
+            {f"{e['doc_number']}@{e['version']}#{e['section']}" for e in alt["expected"]}
+            & {section_id(c["chunk_id"]) for c in citations})
+        s["missing"], s["correct"], s["false_refusal"] = [], refused or s["accepted"], False
 
     # retrieval
     if q["answerable"]:
@@ -287,7 +293,7 @@ def summarize(scores: list[dict[str, Any]]) -> dict[str, Any]:
         "citation_ok": ratio(sum(s["citation_ok"] for s in given), len(given)),
         "citation_precision": round(statistics.mean(s["citation_precision"] for s in given), 3) if given else None,
         "modality_ok": ratio(sum(s["modality_ok"] for s in modal), len(modal)),
-        "refusal": ratio(sum(s["refused"] for s in unanswerable), len(unanswerable)),
+        "refusal": ratio(sum(s["refused"] or s["accepted"] for s in unanswerable), len(unanswerable)),
         "false_refusal": ratio(sum(s["false_refusal"] for s in answerable), len(answerable)),
         "latency_p50": round(percentile(lat, 50)),
         "latency_p95": round(percentile(lat, 95)),
@@ -313,7 +319,7 @@ def failure_reasons(s: dict[str, Any], q: dict[str, Any]) -> list[str]:
         out.append("said not found")
     elif q["answerable"] and s["missing"]:
         out.append(f"missing {s['missing']}")
-    if not q["answerable"] and not s["refused"]:
+    if not q["answerable"] and not s["refused"] and not s["accepted"]:
         out.append("asked instead of saying not found" if s["asked"] else "answered an unanswerable question")
     if s["forbidden"]:
         out.append(f"forbidden citation {s['forbidden']}")
