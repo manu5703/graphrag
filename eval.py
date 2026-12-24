@@ -119,6 +119,7 @@ def normalize(text: str) -> str:
     t = re.sub(r"\b(hours?|hrs?)\b", "h", t)
     t = re.sub(r"(?<=\d)\s*x\s*(?=\d)", " x ", t)
     t = re.sub(r"\bversion\s+(?=\d)", "v", t)  # "version 3" and the chunk header's "v3" are one fact
+    t = re.sub(r"\b(one|two)-sided\b", lambda m: {"one": "1", "two": "2"}[m.group(1)] + "-sided", t)
     t = re.sub(r"\s+%", "%", t)
     return re.sub(r"\s+", " ", t).strip()
 
@@ -218,8 +219,9 @@ def score_question(q: dict[str, Any], record: dict[str, Any], chunks: BM25Index)
                             and (not scope.get("product") or scope["product"] in c.metadata["products"])
                             and (not scope.get("trial") or scope["trial"] == c.metadata["doc_number"]) for c in cited)
     if cited:
-        allowed_old = expected_chunks if q["category"] == "history" else set()
-        s["version_ok"] = all(c.metadata["status"] == "effective" or section_id(c.chunk_id) in allowed_old for c in cited)
+        # A history question asks about an old version: any section of that version may be cited.
+        allowed_old = {f"{e['doc_number']}@{e['version']}" for e in q["expected"]} if q["category"] == "history" else set()
+        s["version_ok"] = all(c.metadata["status"] == "effective" or c.metadata["doc_id"] in allowed_old for c in cited)
     s["forbidden"] = forbidden_hits(labels, q["forbidden"])
     if q["answerable"] and gave_answer:
         cited_text = "\n".join(c.text for c in cited)

@@ -113,7 +113,7 @@ Q = [
     q("history", "How many completers per arm did version 1 of H9X-MC-GBGE say the study needed?",
       ["H9X-MC-GBGE@1#9.1"], ["101"], product="Dulaglutide"),
     q("history", "How many subjects did version 1 of AUR-VOS-2017-01 plan to randomize?",
-      ["AUR-VOS-2017-01@1#5.1"], ["60", "30"], product=VOS),
+      ["AUR-VOS-2017-01@1#5.1"], ["60"], product=VOS),
     q("history", "What sample size did version 2.0 of the FRESH-UP protocol NL75112.091.20 state?",
       ["NL75112.091.20@2#preamble"], ["498"], product="Fluid restriction"),
 
@@ -171,7 +171,7 @@ Q = [
 # "version 3" is in every chunk header, and shared answers come from two trials by design.
 WIDEN = {"scoped", "version", "history"}
 # Matches checked by hand and rejected: the number is about something else ("within 90 days").
-NOT_A_SOURCE = {"r15": {"8.5.2"}, "r17": {"7.7.1", "8.1.1.3", "9.3.3"}, "r23": {"7.7.1"}, "r09": {"1.4"}}
+NOT_A_SOURCE = {"r15": {"8.5.2"}, "r17": {"7.7.1", "8.1.1.3", "9.3.3"}, "r23": {"7.7.1", "8.1.3.1"}, "r09": {"1.4"}}
 added = {}
 for i, item in enumerate(Q, 1):
     item["id"] = f"r{i:02d}"

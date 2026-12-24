@@ -302,3 +302,18 @@ def test_real_facts_are_in_the_expected_sections():
         sections = [f"{e['doc_number']}@{e['version']}#{e['section']}" for e in q["expected"]]
         assert all(s in text for s in sections), q["id"]
         assert not ev.missing_facts("\n".join(text[s] for s in sections), q["must_contain"]), q["id"]
+
+
+def test_one_sided_is_1_sided():
+    assert ev.contains("a one-sided chi-square test", "1-sided") and ev.contains("two-sided alpha", "2-sided")
+
+
+def test_history_may_cite_any_section_of_the_old_version_it_asks_about():
+    q = question("r21", "history", scope_given={"product": None}, modality=None, forbidden=[],
+                 expected=[{"doc_number": "I4V-MC-JAHG", "version": "0", "section": "9.1"}], must_contain=[">10%"])
+    t = turn(">10% before.", retrieved=["I4V-MC-JAHG@0#5.1~1"])
+    t["citations"] = [real_cite("I4V-MC-JAHG@0#5.1~1")]  # section 5.1 of v0: not listed, same version
+    assert real_score(q, t)["version_ok"]
+    q2 = question("r21", "version", scope_given={"product": None}, modality=None, forbidden=[],
+                  expected=[{"doc_number": "I4V-MC-JAHG", "version": "4", "section": "5.1"}], must_contain=[">10%"])
+    assert not real_score(q2, t)["version_ok"]  # a non-history question may not cite the retired version

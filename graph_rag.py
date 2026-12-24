@@ -27,12 +27,13 @@ asked only if one structured call, over each trial's top sections, finds their a
 from __future__ import annotations
 
 import argparse
+import difflib
 import json
 import re
 from collections import Counter
 import sys
 import time
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timezone
 from typing import Any, Callable
 
@@ -336,6 +337,39 @@ def trials_agree(client: Any, settings: Settings, retriever: Retriever, question
     return data.get("same_answer") is True, record, seen
 
 
+MAX_CHANGED_LINES = 6
+
+
+def version_key(version: str) -> tuple[float, ...]:
+    return tuple(float(p) for p in version.split(".") if p.replace(".", "").isdigit()) or (0.0,)
+
+
+def changed_lines(old: str, new: str, width: int = 240) -> list[tuple[str, str]]:
+    """Pairs of (old line, new line) that differ in content: "-" is an added or removed line.
+
+    Lines are compared without whitespace, so OCR spacing ("sig hted") is not a change, but
+    every other character is: ">10%" and "≥10%" differ.
+    """
+    def key(line: str) -> str:
+        return re.sub(r"\s+", "", line).lower()
+
+    a = [l.strip() for l in old.splitlines() if key(l)]
+    b = [l.strip() for l in new.splitlines() if key(l)]
+    out: list[tuple[str, str]] = []
+    ops = difflib.SequenceMatcher(None, [key(l) for l in a], [key(l) for l in b], autojunk=False).get_opcodes()
+    for op, i1, i2, j1, j2 in ops:
+        if op == "equal" or "".join(key(l) for l in a[i1:i2]) == "".join(key(l) for l in b[j1:j2]):
+            continue  # the same text, only re-wrapped across lines
+        olds, news = a[i1:i2], b[j1:j2]
+        for k in range(max(len(olds), len(news))):
+            out.append((clip(olds[k], width) if k < len(olds) else "-", clip(news[k], width) if k < len(news) else "-"))
+    return list(dict.fromkeys(out))[:MAX_CHANGED_LINES]  # a protocol may repeat a line
+
+
+def clip(line: str, width: int) -> str:
+    return line if len(line) <= width else line[:width - 3].rstrip() + "..."
+
+
 def split_by(text: str, open_dims: dict[str, list[str]]) -> dict[str, list[str]]:
     """Open dimensions for which the text names at least two values (a Gen1 | Gen2 table, say)."""
     return {dim: values for dim, values in open_dims.items()
@@ -421,6 +455,34 @@ class Toolbox:
         prefix = f"{doc_id}#{section}~"
         ids = sorted((c for c in self.bm25.chunk_ids if c.startswith(prefix)), key=lambda c: int(c.rsplit("~", 1)[1]))
         return [c for c in (self.bm25.chunk(i) for i in ids[:limit]) if c is not None]
+
+    def section_text(self, doc_id: str, section: str) -> str:
+        """The whole section (every split part), without the heading-path line each chunk starts with."""
+        parts = self.section_chunks(doc_id, section, limit=100)
+        return "\n".join(c.text.split("\n", 1)[1] if "\n" in c.text else "" for c in parts)
+
+    def version_changes(self, cands: list[Candidate]) -> list[Candidate]:
+        """Mark what changed between versions of a section that the evidence holds more than once.
+
+        On the first real eval every mode read I4V-MC-JAHG 5.1 in both versions and said nothing
+        changed: one character went from ">10%" to "≥10%". The code compares the versions instead,
+        and the note goes on the newer version's chunk, so citations stay real chunks.
+        """
+        seen: dict[tuple[str, str], dict[str, Candidate]] = {}
+        for c in cands:
+            m = c.metadata
+            seen.setdefault((m["doc_number"], m["section"]), {}).setdefault(m["version"], c)
+        notes: dict[str, str] = {}
+        for (number, section), by_version in seen.items():
+            versions = sorted(by_version, key=version_key)
+            for old, new in zip(versions, versions[1:]):
+                lines = changed_lines(self.section_text(f"{number}@{old}", section),
+                                      self.section_text(f"{number}@{new}", section))
+                head = f"[Compared with version {old} of section {section}:"
+                body = (" no change in the text.]" if not lines else
+                        "\n" + "\n".join(f"- version {old}: {a}\n- version {new}: {b}" for a, b in lines) + "]")
+                notes[by_version[new].chunk_id] = notes.get(by_version[new].chunk_id, "") + "\n\n" + head + body
+        return [replace(c, text=c.text + notes[c.chunk_id]) if c.chunk_id in notes else c for c in cands]
 
     def _current(self, doc_number: str) -> str | None:
         return next((d for d, s in sorted(self.bm25.doc_ids(doc_number).items()) if s == "effective"), None)
@@ -653,6 +715,7 @@ class CorpusProfile:
     make_tools: Callable[[Toolbox], list[Any]]
     nothing_matches: str
     topic_search: bool = False
+    compare_versions: bool = False  # history questions: mark changed lines between versions of a section
 
 
 
@@ -660,7 +723,8 @@ SYNTHETIC = CorpusProfile("synthetic", SCOPE_SYSTEM, DIMENSIONS, False, make_too
 # Real: no sites in the taxonomy, and products don't separate trials, so the trial is what's asked.
 # A long history question ("how did X change between the original and amendment (d)?") ranks the
 # change-summary appendix above X itself, and Nova did not rephrase it, so the code searches the topic.
-REAL = CorpusProfile("real", REAL_SCOPE_SYSTEM, (), True, make_real_tools, "No protocol section", topic_search=True)
+REAL = CorpusProfile("real", REAL_SCOPE_SYSTEM, (), True, make_real_tools, "No protocol section", topic_search=True,
+                     compare_versions=True)
 PROFILES = {"synthetic": SYNTHETIC, "real": REAL}
 
 
@@ -831,7 +895,10 @@ def run(question: str, *, reply: dict[str, str] | None = None, retriever: Retrie
         if not box.evidence:  # never answer without evidence: search with the question itself
             box.search_sops(question, forced=True)
             agent_info["fallback_search"] = True
-        return list(box.evidence.values())
+        evidence = list(box.evidence.values())
+        if prof.compare_versions and check.history:
+            evidence = box.version_changes(evidence)
+        return evidence
 
     extra.update(tool_trace=box.trace, agent=agent_info)
     return answer_question(mode=MODE, question=question, scope=_scope_log(check, res, flt), search=gather,

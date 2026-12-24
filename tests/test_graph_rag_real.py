@@ -252,3 +252,34 @@ def test_real_answer_prompt_forbids_explaining_a_missing_value():
     from retrieval import ANSWER_SYSTEM, answer_system
     assert "do not write an answer that explains what the excerpts lack" in answer_system("real")
     assert "explains what the excerpts lack" not in ANSWER_SYSTEM
+
+
+# ---------- history: what changed between versions ----------
+
+def test_changed_lines_ignore_spacing_but_not_symbols():
+    old = "- >10% of body surface area\n- learn to self-inject (sig hted helper)\n- same line"
+    new = "- ≥10% of body surface area\n- learn to self-inject (sighted helper)\n- same line\n- a new line"
+    assert gr.changed_lines(old, new) == [("- >10% of body surface area", "- ≥10% of body surface area"), ("-", "- a new line")]
+    assert gr.changed_lines("a\nb", "a\nb") == []
+
+
+def test_version_key_orders_protocol_versions():
+    assert sorted(["4.4", "2", "10", "0"], key=gr.version_key) == ["0", "2", "4.4", "10"]
+
+
+def test_change_note_goes_on_the_newer_version(tmp_path):
+    rows = [("I4V-MC-JAHG@0#5.1", "retired", "JAHG v0 > 5.1\n- >10% BSA\n- age 18"),
+            ("I4V-MC-JAHG@4#5.1", "effective", "JAHG v4 > 5.1\n- ≥10% BSA\n- age 18"),
+            ("I4V-MC-JAHG@4#9.1", "effective", "JAHG v4 > 9.1\n120 patients")]
+    metas = [{**meta(c, st, c.split("#")[1]), "doc_number": "I4V-MC-JAHG"} for c, st, _ in rows]
+    bm25 = BM25Index([r[0] for r in rows], [tokenize(r[2]) for r in rows], [r[2] for r in rows], metas)
+    b = gr.Toolbox(Retriever(store=None, embedder=None, bm25=bm25), FakeGraph(DOCS), {}, history=True)
+    out = {c.chunk_id: c.text for c in b.version_changes([bm25.chunk(r[0]) for r in rows])}
+    assert out["I4V-MC-JAHG@4#5.1"].endswith(
+        "[Compared with version 0 of section 5.1:\n- version 0: - >10% BSA\n- version 4: - ≥10% BSA]")
+    assert out["I4V-MC-JAHG@0#5.1"] == rows[0][2] and out["I4V-MC-JAHG@4#9.1"] == rows[2][2]
+    assert bm25.chunk("I4V-MC-JAHG@4#5.1").text == rows[1][2]  # the index itself is untouched
+
+
+def test_only_the_real_profile_compares_versions():
+    assert gr.REAL.compare_versions and not gr.SYNTHETIC.compare_versions
